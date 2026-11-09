@@ -74,6 +74,7 @@ public class MatddnsFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable(MatPlatformSettings.ClientIdVariable, null);
         Environment.SetEnvironmentVariable(MatPlatformSettings.ClientSecretVariable, _authority is null ? null : "test-secret");
         Environment.SetEnvironmentVariable(MatPlatformSettings.InternalUrlVariable, null);
+        Environment.SetEnvironmentVariable(MatFrameAncestors.Variable, null); // FramedMatddnsFactory sets it through UseSetting
         foreach (var variable in SmtpVariables) Environment.SetEnvironmentVariable(variable, _smtp?.GetValueOrDefault(variable));
     }
 

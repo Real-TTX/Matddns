@@ -211,6 +211,7 @@ dotnet run --project src
 | `MATDDNS_FORWARDED_HEADERS` | – | Set to `true` behind a TLS reverse proxy to honor `X-Forwarded-Proto`/`-For` (secure cookie + real client IP) |
 | `TZ` | – | Time zone for UI timestamps (the log and `/api/*` stay UTC) |
 | `MAT_API_KEY` | `MATDDNS_API_KEY` | Key for the [platform API](#platform-api-mat-platform-contract) (`X-Api-Key` header). Unset = the engine key `MATDDNS_API_KEY` opens it too; neither = only a MatIdentity token opens it |
+| `MAT_FRAME_ANCESTORS` | – | The addresses (origins) that may show Matddns in a frame, separated by spaces, such as `http://localhost:8030 https://mattiverse.example.com`: Mattiverse sets its own, so it can open Matddns in the window of its home screen. With it, answers carry `frame-ancestors 'self' <origins>` instead of `X-Frame-Options`; anything that is not an origin (a path, `*`) is left out. Not set: nobody may frame Matddns. |
 | `MATIDENTITY_AUTHORITY` | – | Address of MatIdentity (`https://id.example.com`). Set = [sign-in through MatIdentity](#sign-in-through-matidentity); unset = nothing changes |
 | `MATIDENTITY_CLIENT_ID` | `matddns` | The client of Matddns in MatIdentity (also the audience of the tokens `/api` accepts) |
 | `MATIDENTITY_CLIENT_SECRET` | – | Its secret |
