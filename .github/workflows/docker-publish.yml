@@ -38,7 +38,7 @@ jobs:
         id: ver
         run: |
           # Bump MAJOR_MINOR when the config schema changes (see ConfigService.CurrentSchemaVersion).
-          MAJOR_MINOR=0.4
+          MAJOR_MINOR=0.5
           echo "version=${MAJOR_MINOR}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
@@ -101,7 +101,7 @@ jobs:
         id: ver
         run: |
           # Bump MAJOR_MINOR when the config schema changes (see ConfigService.CurrentSchemaVersion).
-          MAJOR_MINOR=0.4
+          MAJOR_MINOR=0.5
           echo "version=${MAJOR_MINOR}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
