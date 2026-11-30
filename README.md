@@ -16,7 +16,7 @@ to the first reachable source. One container, no cloud, no third-party services.
 
 </div>
 
-![The dashboard: health tiles, the sources, the rules with their failover order and the recent IP changes](docs/images/dashboard.png)
+![The dashboard: key figures, a failing record named at the top, the records with their value and source, the public addresses and the recent IP changes](docs/images/dashboard.png)
 
 ---
 
@@ -56,6 +56,10 @@ its IP into Matddns just like it would to any DynDNS provider.
 - **Dual-stack**: every source carries an optional IPv4 and IPv6 (IPv6-only works too)
 - **Multi-user login** with **rate-limited sign-in**, a per-install **time zone**, an adjustable
   **log level** with retention, and an optional **read-only public dashboard**
+- **Log, live log and history as switches**: off writes (or streams) nothing; with the live log the Log page follows new entries and
+  the dashboard updates itself the moment an address changes (see [Log, live log and history](#log-live-log-and-history))
+- **Region block**: allow or block countries for the DynDNS receiver, the pages and the APIs, by the free DB-IP Lite country
+  database; fail closed, the own networks are never blocked (see [Region block](#region-block))
 - **Installable web app (PWA)** for phone and desktop: light/dark/system theme, safe-area aware on
   iOS and Android, and an offline mode that shows the last known dashboard (see
   [Install as an app](#install-as-an-app-pwa))
@@ -93,14 +97,27 @@ Every change of a record is kept with the value before and the source it came fr
 *System → Notifications* sends a message when a record gets a new IP, fails or works again, and when a source fails or
 works again, by e-mail and/or a webhook (JSON, ntfy, Gotify). With MatSMTP the server fields are fixed (see [Notifications](#notifications)).
 
+### Log and live log
+
+![The log, following new entries live: time, level, source and message](docs/images/log.png)
+
+With the live log on, new entries appear at the top as they are written (*Pause* stops it); the dashboard updates itself the same
+way. *System → Log* switches the log, the live log and the history of IP changes on and off.
+
+### Region block
+
+![System, Region block: allow only Germany and Austria for the DynDNS updates, with the loaded DB-IP Lite country database](docs/images/region.png)
+
+Allow or block countries for the DynDNS receiver, the pages and the APIs (see [Region block](#region-block)).
+
 ### Domains and the system settings
 
 | Domains | System |
 |---|---|
-| ![The domain groups with their provider and records](docs/images/domains.png) | ![The system settings: general, notifications, backup and API tabs](docs/images/system.png) |
+| ![The domain groups with their provider and records](docs/images/domains.png) | ![System, Log: the log, the live log and the history switched on, the level and the retention](docs/images/system.png) |
 
-Domains group your records per provider zone; System holds the general settings and the API
-docs, Users and Log sit next to it under Administration.
+Domains group your records per provider zone; System holds the general, log, region block, notification, backup, connection and
+API tabs, Users and Log sit next to it under Administration.
 
 ### On the phone
 
@@ -116,9 +133,9 @@ Ready-made images are published to the GitHub Container Registry:
 | Tag | Built from | Use it for |
 |---|---|---|
 | `ghcr.io/real-ttx/matddns:latest` | `main` | releases (amd64) |
-| `ghcr.io/real-ttx/matddns:0.4.<n>` | `main` | pin a specific build (amd64) |
+| `ghcr.io/real-ttx/matddns:0.5.<n>` | `main` | pin a specific build (amd64) |
 | `ghcr.io/real-ttx/matddns:latest-arm64` | `main` | releases on ARM64 (Raspberry Pi etc.) |
-| `ghcr.io/real-ttx/matddns:0.4.<n>-arm64` | `main` | pin a specific ARM64 build |
+| `ghcr.io/real-ttx/matddns:0.5.<n>-arm64` | `main` | pin a specific ARM64 build |
 
 ### 1. Just run it
 
@@ -208,7 +225,8 @@ dotnet run --project src
 | `MATDDNS_ADMIN_PASSWORD` | `admin` | Initial password for `admin` on first start |
 | `MATDDNS_API_KEY` | – | Key for the [management API](#management-api-for-mattiverse) (`X-Api-Key` header; config key `Matddns:ApiKey`). Unset = the API is disabled (`503`) |
 | `MATDDNS_DATA` | `/data` | Data directory (config, log, keys) |
-| `MATDDNS_FORWARDED_HEADERS` | – | Set to `true` behind a TLS reverse proxy to honor `X-Forwarded-Proto`/`-For` (secure cookie + real client IP) |
+| `MATDDNS_FORWARDED_HEADERS` | – | Set to `true` behind a TLS reverse proxy to honor `X-Forwarded-Proto`/`-For` (secure cookie + real client IP; the rate limits and the [region block](#region-block) need it) |
+| `MATDDNS_GEOIP_DB` | – | A country database of your own for the [region block](#region-block) (a `.mmdb` with `country.iso_code`, such as GeoLite2 Country). Set = Matddns never downloads one |
 | `TZ` | – | Time zone for UI timestamps (the log and `/api/*` stay UTC) |
 | `MAT_API_KEY` | `MATDDNS_API_KEY` | Key for the [platform API](#platform-api-mat-platform-contract) (`X-Api-Key` header). Unset = the engine key `MATDDNS_API_KEY` opens it too; neither = only a MatIdentity token opens it |
 | `MAT_FRAME_ANCESTORS` | – | The addresses (origins) that may show Matddns in a frame, separated by spaces, such as `http://localhost:8030 https://mattiverse.example.com`: Mattiverse sets its own, so it can open Matddns in the window of its home screen. With it, answers carry `frame-ancestors 'self' <origins>` instead of `X-Frame-Options`; anything that is not an origin (a path, `*`) is left out. Not set: nobody may frame Matddns. |
@@ -234,13 +252,16 @@ the `users` list in `data/config.json`, and start it again: `admin` is re-create
 ```
 /data
 ├─ config.json   sources, domains, rules, users, settings
-├─ log.txt       application log (rotates to log.txt.1)
-├─ history.jsonl the IP changes of every record (the newest 2,000)
+├─ log.txt       application log (rotates to log.txt.1; nothing while the log is off)
+├─ history.jsonl the IP changes of every record (the newest 2,000; nothing new while the history is off)
+├─ geoip/        the country database of the region block (only while it is on)
 └─ keys/         DataProtection keys (sessions survive restarts)
 ```
 
 `config.json` is written atomically and fsync'd; if it ever becomes unreadable it is preserved
-as `config.json.corrupt-<timestamp>` instead of being overwritten.
+as `config.json.corrupt-<timestamp>` instead of being overwritten. A poll or a push that only moves a time stamp (when a source
+was last asked, when a rule last ran) is kept in memory and written with the next real change, after ten minutes at the latest,
+or at shutdown: a quiet install does not rewrite the file with every poll. A new address, error or result is written at once.
 
 **Backup:** *System → Backup* downloads sources, domain groups, rules and settings as one JSON file, with the provider
 credentials (keep it safe) and without the accounts. *Import* replaces all of them with such a file or an older `config.json`
@@ -289,7 +310,7 @@ type comes from the entry.
   re-check every N seconds. A periodic re-check drives ping/TCP failover, because a source going
   down does not change its IP – so enabling a check also enforces a minimum interval.
 - Validation: none, ping, or TCP port.
-- History: every change of a record (value, the value before, the source) is kept in `history.jsonl`, apart from the log, so the
+- History: every change of a record (value, the value before, the source) is kept in `history.jsonl` (unless switched off), apart from the log, so the
   log level, its retention or clearing it lose nothing. The rule page lists the changes of its record, the dashboard and the IP-change
   counts of `/api/health` and `/api/state` read them (an older install takes the updates of its log over once).
 
@@ -307,6 +328,40 @@ A source counts as reachable only when its current IP passes the rule's validati
 | TCP port | a TCP connect to `IP:port` succeeds (no special privileges) |
 
 A failed update is retried with a growing wait: 30 s after the first failure, then doubled each time up to 30 minutes (the rule page shows the next try). Saving the rule or its domain group, *Run now* and `POST /api/v1/run` start again at once or at the shortest wait.
+
+## Log, live log and history
+
+*System → Log* has three switches, also in the platform API (`logEnabled`, `liveLogEnabled`, `historyEnabled` of `/api/configure`):
+
+| Switch | On | Off |
+|---|---|---|
+| **Write the log** | `log.txt` with the minimum level and the retention set there; the Log page; the error counts of the dashboard and `/api/state` | Nothing is written, kept in memory or streamed. Switching it off is the last entry the log gets (with who did it); the existing file stays until *Clear log* |
+| **Live log and live dashboard** | Signed-in pages listen to `GET /live` (server-sent events): the Log page puts every new entry on top (with *Pause*), the dashboard reads itself again as soon as a source, a record or a setting changed | `/live` answers `204` and open streams end; the dashboard reloads every 30 s as before |
+| **Keep the history of IP changes** | `history.jsonl`, the dashboard timeline, the rule pages | No change is kept; notifications still say what a record was before. *Clear history* deletes it |
+
+The live feed sends no data that the page does not show anyway, needs a sign-in, takes at most 32 streams and ends each one after
+ten minutes (the browser opens a new one, so an ended session stops listening). Behind a reverse proxy it needs unbuffered responses
+(nginx: Matddns sends `X-Accel-Buffering: no`).
+
+## Region block
+
+*System → Region block* decides by the caller's country whether a request may reach Matddns:
+
+- **Mode:** *Allow only these countries* or *Block these countries*, with ISO codes (`DE, AT`).
+- **Guard** any of: the **DynDNS updates and peers** (`/nic/update`, `/update`, `/api/update`, `/api/source`), the **pages and the
+  sign-in**, the **APIs** (`/api`, `/api/v1`, `/healthz`, monitoring). A refused request gets `403` before anything else answers, so a
+  token or a password is never even looked at. Refusals are counted per country (shown on the tab), not logged one by one.
+- **The own networks are never guarded:** loopback, private IPv4 (10/8, 172.16/12, 192.168/16), link-local, CGNAT and Tailscale
+  (100.64/10), IPv6 ULA. The Docker health check, Mattiverse on the Docker network and you on the LAN always get in.
+- **Fail closed:** while it is on and the country database cannot be read, every guarded request from a public address is refused
+  (the tab says so in red).
+- **Not shut out:** a setting that would block the very address saving it from the pages is refused.
+- **The database:** [DB-IP IP to Country Lite](https://db-ip.com/db/lite.php) (CC BY 4.0, "IP Geolocation by DB-IP"), downloaded
+  to `/data/geoip/` when the block is switched on and again each month (checked hourly; *Download the database now* on the tab),
+  checked before it replaces the old one, and memory-mapped only while the block is on. `MATDDNS_GEOIP_DB` names a file of your own
+  instead (GeoLite2 Country works too); Matddns then downloads nothing.
+- **Behind a reverse proxy** set `MATDDNS_FORWARDED_HEADERS=true`, otherwise every request comes from the proxy's private address
+  and nothing is guarded.
 
 ## Notifications
 
@@ -546,13 +601,17 @@ The key is `X-Api-Key: <MAT_API_KEY>` (without `MAT_API_KEY` the engine key `MAT
 - **Tiles:** current IPv4 and IPv6 (of the source most records are written from), the active source, records in failover (written
   from a source other than their first choice), DNS records and how many are in sync (enabled rules whose last write succeeded),
   the last update (the last successful write) and the last error (an error in the log within 24 hours).
-- **Settings:** time zone, the dashboard without sign-in, the minimum log level and how long the log is kept (the general settings
-  of *System*), and the notifications (when, e-mail, webhook; the SMTP password and the webhook URL as secrets, never sent back): the
+- **Settings:** time zone, the dashboard without sign-in, the log, live log and history switches, the minimum log level and how long
+  the log is kept (*System → General* and *Log*), and the notifications (when, e-mail, webhook; the SMTP password and the webhook URL as secrets, never sent back): the
   same values in `config.json`. A change is written to the log with who made it. With MatSMTP the mail server fields are `fixed`
   (a change is `400`).
 - **Actions:** *Update now* (`runNow`: one pass over all sources and rules, like `POST /api/v1/run`; started and answered right away),
   and links to Matddns, the sources, the log, the system settings and the notifications.
 - Matddns has no roles (every account may do everything), so the definition names none.
+- **Contract 2** (MatPlatform 2.4.0): Matddns *consumes* `identity.oidc` and `mail.smtp` (both optional, both through their variables
+  only), and adds to the home screen of a shell a launcher (with *Update now* and *Log* in its menu), a tile widget with the public
+  addresses and a list widget of the recent IP changes (`GET /api/widgets/changes`, key or token). *System → Connections* shows what it
+  uses and offers (the Connections area of MatPlatform).
 
 ## Sign-in through MatIdentity
 
@@ -612,12 +671,18 @@ accent (`theme-color`); on iOS the installed app keeps the standard status bar, 
   `scripts/update-matui.ps1` fetches a newer release from a running MatDesign. The few styles only
   Matddns needs are in `src/wwwroot/css/matddns.css` (prefix `md-`); the service worker (`sw.js`) is
   versioned with the build
-- `System.Text.Json` config in `/data/config.json` (atomic + fsync'd, schema-migrated on load);
-  DataProtection keys in `/data/keys`
+- **Storage: files, no database.** `System.Text.Json` config in `/data/config.json` (atomic + fsync'd, schema-migrated on load; runtime
+  time stamps saved lazily), the history as JSON lines (appended, compacted now and then), the log as text (the errors of the day kept
+  in memory, so no request reads the file). The data is small, has one writer and is read whole; SQLite and EF Core would add a native
+  library, a few MB of memory and start-up time for nothing a DynDNS updater needs, and `config.json` is a documented contract (the
+  backup format, the lost-password recovery). DataProtection keys in `/data/keys`
+- Light: workstation GC without a background thread, no translated resources; the country database of the region block is
+  memory-mapped and only open while the block is on
 - Passwords hashed with **PBKDF2-SHA256** (600,000 iterations; older hashes are upgraded on the next
   login, minimum length 8). Changing a password or deleting a user ends that account's sessions.
-- Per-IP **rate limiting** on the login page, the push endpoints, the monitoring API and wrong keys on `/api/v1` and `/api/*`; request URLs
-  (which carry tokens) are kept out of the application log
+- **Rate limiting** per IPv4 address or IPv6 /64 on the login page, the push endpoints, the monitoring API and wrong keys on `/api/v1`
+  and `/api/*`; at most two sign-ins are checked at the same time (the rest wait); request URLs (which carry tokens) are kept out of
+  the application log
 - Docker (`mcr.microsoft.com/dotnet/aspnet:10.0`, non-root, `tzdata` for time zones, `HEALTHCHECK` on `/api/health`)
 - Tests: `dotnet test Matddns.slnx` (xunit: unit tests plus the whole app in memory: the pages, the platform API, the old monitoring
   answers, the sign-in with and without MatIdentity, the engine API and the peer endpoints)
@@ -625,8 +690,12 @@ accent (`theme-color`); on iOS the installed app keeps the standard status bar, 
 
 ## Versioning and schema
 
-Release images carry a monotonic version (`0.4.<run_number>`) injected at build time; the footer
+Release images carry a monotonic version (`0.5.<run_number>`) injected at build time; the footer
 shows version, build and date. Local builds show `local · build local`.
+
+Schema 3 (release 0.5) adds the log, live log and history switches and the region block, and gives a wildcard record (`*`) stored by an
+older version its real name (`*.example.com`; Cloudflare was given the zone and wrote the apex). A config or a backup of an older
+version upgrades at the start or at the import; nothing is lost (tests: `SchemaV3MigrationTests`).
 
 `config.json` carries a `schemaVersion`. On startup, `ConfigService` runs every ordered migration
 between the stored version and `CurrentSchemaVersion`, then stamps the new version and saves. A

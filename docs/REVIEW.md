@@ -1,3 +1,57 @@
+# Rework of Matddns (November 2026)
+
+Brought up to date, reviewed again, made lighter, and the UI reworked. Every page was run locally (seeded sources, groups and rules, a
+DynDNS stub as the provider) and looked at with Edge in light, dark and at 390 px. Tests: 446, green on Windows and in the Linux SDK
+container.
+
+## Updates
+
+| What | From → to |
+|---|---|
+| ASP.NET Core packages, MailKit, test SDK, xunit runner | 10.0.x → 10.0.15, 4.18.2, 17.14.2, 3.1.5 |
+| MatUi | 0.8.2 → 0.12.0 (`scripts/update-matui.ps1`) |
+| MatPlatform | 1.5.0 → 2.4.0: contract 2 (consumes `identity.oidc` and `mail.smtp`, a launcher, two widgets, quick actions, the Connections area) |
+| Schema | 2 → 3 (`MigrateV2ToV3`), release 0.5 |
+| Logo | The dark tile with pink and cyan did not follow MatDesign IDENT-03; now the accent `#204db6` with the `globe` of the sprite in the loop of an update, white. Menu, sign-in, favicon, app icons (192, 512, maskable, Apple) and the launcher |
+
+## Findings and fixes
+
+| Area | Finding | Fix |
+|---|---|---|
+| Updater | A pass cancelled by the shutdown stored "no IP", failovers and failed writes, and sent their notifications | A cancelled pass stores and sends nothing; `POST /api/v1/run` and pushes finish when the caller hangs up |
+| Updater | A rule moved to another record, or whose provider or update URL changed, did not write while the value stayed the same | `Rule.LastTarget` (a fingerprint of where it writes; not returned by `/api/v1`) |
+| Updater | A failed write of a rule without an interval was never tried again; a source without entries (a console refusing the sign-in) was polled every pass | Retried after the wait; the source waits its interval |
+| Data | Deleting a source on the pages moved the CNAME targets of the other sources | One `AppConfig.DropSourceEntries` for the pages and the API |
+| Data | A wildcard record (`*`) was stored as the zone: Cloudflare wrote the apex | Stored as `*.zone`; the v3 migration renames such records |
+| Data | `1.2.3` passed as an address; `::ffff:a.b.c.d` counted as IPv6; a private caller address counted as the push value | Addresses as written; a mapped address is IPv4; only public caller, FRITZ!Box and peer addresses count |
+| Data | The dynamic receiver kept an entry for every host anyone sent | Only hosts it could write, at most 256 |
+| Security | Rate limits counted every IPv6 address of a /64 as its own caller; any number of sign-ins hashed at once | A /64 is one caller; at most two sign-ins checked at the same time |
+| Notifications | An ntfy title outside ASCII ("Source Home · WAN1") made `HttpClient` drop the whole message | RFC 2047 encoded word |
+| Sessions | Changing your own password lost the session's start, `sid` and ID token (back-channel logout and sign-out at MatIdentity broke) | Kept |
+| Light | A poll that only moved a time stamp rewrote and fsync'd `config.json`; the dashboard and `/api/health` read the whole log for the errors of the day; the history rewrote 2,000 lines with every change | Time stamps saved with the next real change, every 10 minutes and at shutdown; the errors kept in memory; the history appends and compacts now and then; workstation GC without a background thread |
+
+## Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| A real database? | **No**, files stay | Little data, one writer, read whole. SQLite or EF Core would add a native library, memory and start-up time and buy nothing; `config.json` is a documented contract (backup format, password recovery). Migrations stay as ordered steps on the JSON (`ConfigService`, tested from v2 configs and v2 backups: `SchemaV3MigrationTests`) |
+| Log, live log, history | Three switches (System → Log, `/api/configure`) | Off means off: the log writes, keeps and streams nothing; the live log answers `204` and closes open streams; the history keeps nothing (notifications still know the value before) |
+| Region block | **Yes**, off by default | The DynDNS receiver and the sign-in are reachable from the internet and only a few countries ever need them. Countries by DB-IP Lite (CC BY 4.0, downloaded monthly while on, or `MATDDNS_GEOIP_DB`), memory-mapped. Fail closed (no database = refused), own networks never guarded, a setting that would shut out the person saving it is refused, refusals counted instead of logged one by one |
+
+## UI
+
+Dashboard with key figures, failing records named at the top, records and sources as lists, the public addresses with copy buttons
+and the recent IP changes as a timeline; a fresh install shows the set-up steps. *Update now* in the header bar. With the live log the
+dashboard reads itself again on a change and the Log page follows new entries (pause button). System has tabs (General, Log, Region
+block, Notifications, Backup, Connections, API). Record cards on a phone. All screenshots in `docs/images` taken again.
+
+## Not verified
+
+- Real phones (iOS Safari, Android Chrome): only Edge at 390 px with touch emulation
+- Real provider APIs (Cloudflare, Netcup, Hetzner, GoDaddy, UniFi, FRITZ!Box): tests and a local stub only
+- The Docker image was not built locally; the region block with real public addresses only in tests (the DB-IP download itself was run)
+- Server-sent events behind a buffering reverse proxy (`/live` sends `X-Accel-Buffering: no`; other proxies may need their own setting)
+
 # Review of Matddns (October 2026)
 
 Every page was run locally (temporary data directory, management API to seed sources, a DynDNS group and two rules) and looked at in
