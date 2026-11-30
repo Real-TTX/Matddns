@@ -184,6 +184,15 @@ public class NotificationService : BackgroundService
         return problems;
     }
 
+    /// <summary>
+    /// A text for an HTTP header: as it is when it is plain ASCII, else as an RFC 2047 encoded word (<c>=?UTF-8?B?...?=</c>, which ntfy reads). HttpClient refuses
+    /// to send any other character in a header, so a title such as "Source Home · WAN1" would drop the whole message.
+    /// </summary>
+    internal static string HeaderText(string text)
+        => text.All(c => c is >= ' ' and <= '~')
+            ? text
+            : "=?UTF-8?B?" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text)) + "?=";
+
     private async Task PostWebhookAsync(WebhookSettings hook, Notification n, CancellationToken ct)
     {
         if (!InputCheck.IsHttpUrl(hook.Url)) throw new InvalidOperationException("no http(s) URL configured");
@@ -195,7 +204,7 @@ public class NotificationService : BackgroundService
         {
             case WebhookFormat.Ntfy:
                 request.Content = new StringContent(n.Text);
-                request.Headers.TryAddWithoutValidation("Title", $"Matddns: {n.Title}");
+                request.Headers.TryAddWithoutValidation("Title", HeaderText($"Matddns: {n.Title}"));
                 request.Headers.TryAddWithoutValidation("Tags", n.IsFailure ? "warning" : n.IsRecovery ? "white_check_mark" : "globe_with_meridians");
                 if (n.IsFailure) request.Headers.TryAddWithoutValidation("Priority", "high");
                 break;

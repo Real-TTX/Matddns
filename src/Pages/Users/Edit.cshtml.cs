@@ -75,9 +75,10 @@ public class EditModel : PageModel
             // The password change invalidates this account's sessions; re-issue our own so the editor stays signed in.
             if (string.Equals(Name, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
             {
+                // through the one place that starts a session, with the ID token and the sid of MatIdentity it had: the sign-out still reaches MatIdentity
+                // and a back-channel logout still ends this session
                 var self = _config.Current.Users.First(u => u.Username.Equals(Name, StringComparison.OrdinalIgnoreCase));
-                await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-                    AuthService.CreatePrincipal(self), new AuthenticationProperties { IsPersistent = true });
+                await Platform.MatddnsSession.StartAsync(HttpContext, self, Platform.MatddnsSession.IdTokenOf(User), User.FindFirst(Platform.MatddnsSession.SessionIdClaim)?.Value);
             }
         }
         else

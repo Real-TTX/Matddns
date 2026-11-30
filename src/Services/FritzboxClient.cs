@@ -24,7 +24,11 @@ public class FritzboxClient
         var v6 = await TryAsync(http, baseUrl, "X_AVM-DE_GetExternalIPv6Address", "NewExternalIPv6Address", ct);
         if (v4 == null && v6 == null)
             throw new InvalidOperationException("No IP from TR-064 — check host/credentials and that TR-064 is enabled on the FRITZ!Box.");
-        return new FritzWan(Clean(v4), Clean(v6));
+        // Only public addresses count (as for UniFi): a FRITZ!Box behind another router or CGNAT reports a private WAN address, which must not go to DNS.
+        var wan = new FritzWan(IpFilter.PublicV4(Clean(v4)), IpFilter.GlobalV6(Clean(v6)));
+        if (wan.Ipv4 == null && wan.Ipv6 == null && (Clean(v4) ?? Clean(v6)) is { } inner)
+            throw new InvalidOperationException($"The FRITZ!Box has no public address, only {inner}: it sits behind another router or CGNAT.");
+        return wan;
     }
 
     // Try the action on WANPPPConnection (DSL/PPPoE), then WANIPConnection (cable/DHCP).

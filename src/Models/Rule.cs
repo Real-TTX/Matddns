@@ -72,6 +72,14 @@ public class Rule
     public DateTime? LastChange { get; set; }            // when the value was last actually set
     public string? LastSourceSignature { get; set; }     // snapshot of source IPs, to detect changes for OnChange
 
+    /// <summary>
+    /// A fingerprint of what the last write went to: the record (name, type, zone) and its provider with the provider's settings. When it no longer matches (the rule
+    /// points at another record, the record was renamed, the account or the update URL changed), the rule is due and writes again even though its value is the same.
+    /// Null (a rule from before) = taken as it is at the next run. Not written while null.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastTarget { get; set; }
+
     /// <summary>Failed writes in a row (0 after a success); sets the wait before the next try, see <c>UpdaterService.RetryDelay</c>. Not written while 0.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int FailCount { get; set; }

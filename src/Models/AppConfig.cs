@@ -9,6 +9,22 @@ public class AppConfig
     public List<SourceGroup> Sources { get; set; } = new();
     public List<DomainGroup> Domains { get; set; } = new();
     public List<Rule> Rules { get; set; } = new();
+
+    /// <summary>
+    /// Removes source entries from the failover lists of the rules together with their CNAME targets, which belong to the same position: the target of a
+    /// later source must not slide onto the one before it. Used by the pages and the management API when a source or an entry is deleted.
+    /// </summary>
+    public void DropSourceEntries(ICollection<string> entryIds)
+    {
+        if (entryIds.Count == 0) return;
+        foreach (var r in Rules)
+            for (var i = r.SourceEntryIdsInOrder.Count - 1; i >= 0; i--)
+                if (entryIds.Contains(r.SourceEntryIdsInOrder[i]))
+                {
+                    r.SourceEntryIdsInOrder.RemoveAt(i);
+                    if (i < r.CnameTargets.Count) r.CnameTargets.RemoveAt(i);
+                }
+    }
 }
 
 public class UserAccount

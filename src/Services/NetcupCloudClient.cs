@@ -32,7 +32,7 @@ public class NetcupCloudClient
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
 
         var name = string.IsNullOrWhiteSpace(recordName) ? "@" : recordName;
-        var fqdn = name is "@" or "*" ? zone : $"{name}.{zone}";
+        var fqdn = InputCheck.RecordFqdn(name, zone);
 
         // 1) zone name -> numeric domain id; it must be on the CloudDNS (new) backend
         var (zoneId, managed, zErr) = await FindDomainAsync(client, zone, ct);

@@ -182,11 +182,17 @@ public class ConfigService
     }
 
     /// <summary>
-    /// v2 → v3: the switches of the log, the live log and the history of IP changes (on: what an install did before) and the region block (off).
+    /// v2 → v3: the switches of the log, the live log and the history of IP changes (on: what an install did before), the region block (off), and the real name of a wildcard record.
     /// Written out, so a file that was saved by v3 says what it does; settings that are missing or null are made whole.
     /// </summary>
     private static void MigrateV2ToV3(AppConfig cfg)
     {
+        // A wildcard record ("*") added on the domain page was stored under the name of its zone, so Cloudflare (which is given the full name) wrote the
+        // apex record instead: it gets its real name. The other providers work by zone and record name and are not affected.
+        foreach (var e in (cfg.Domains ?? []).SelectMany(g => g.Entries ?? []))
+            if (e.RecordName == "*" && !string.IsNullOrWhiteSpace(e.Domain) && string.Equals(e.Hostname, e.Domain, StringComparison.OrdinalIgnoreCase))
+                e.Hostname = "*." + e.Domain;
+
         cfg.Settings ??= new AppSettings();
         cfg.Settings.LogEnabled = true;
         cfg.Settings.LiveLogEnabled = true;

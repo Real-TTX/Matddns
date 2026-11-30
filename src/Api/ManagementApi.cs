@@ -100,7 +100,8 @@ public static class ManagementApi
         // evaluate now, like the periodic check
         api.MapPost("/run", async (HttpContext ctx, UpdaterService updater, LogService log) =>
         {
-            await updater.RunNowAsync(ctx.RequestAborted);
+            // the pass finishes even when the caller hangs up: a cancelled pass would leave half-written results
+            await updater.RunNowAsync(ctx.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
             log.Log(LogLevel.Debug, "api", "run: evaluated all rules");
             return Results.Json(new { ok = true });
         });
@@ -444,17 +445,7 @@ public static class ManagementApi
     }
 
     /// <summary>Removes source entries from the rules' failover lists (with their CNAME targets), as the UI does when an entry or source is deleted.</summary>
-    private static void DropSourceRefs(AppConfig c, ICollection<string> entryIds)
-    {
-        if (entryIds.Count == 0) return;
-        foreach (var r in c.Rules)
-            for (var i = r.SourceEntryIdsInOrder.Count - 1; i >= 0; i--)
-                if (entryIds.Contains(r.SourceEntryIdsInOrder[i]))
-                {
-                    r.SourceEntryIdsInOrder.RemoveAt(i);
-                    if (i < r.CnameTargets.Count) r.CnameTargets.RemoveAt(i);
-                }
-    }
+    private static void DropSourceRefs(AppConfig c, ICollection<string> entryIds) => c.DropSourceEntries(entryIds);
 
     private static string DeleteSource(AppConfig c, string id)
     {
@@ -697,6 +688,7 @@ public static class ManagementApi
     {
         var o = (JsonObject)JsonSerializer.SerializeToNode(r, Json)!;
         o["managedBy"] = r.ManagedBy;
+        o.Remove("lastTarget"); // internal: a fingerprint that is partly made of the provider's credentials
         return o;
     }
 
