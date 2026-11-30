@@ -72,6 +72,7 @@ public class UpdaterService : BackgroundService
                     _log.ApplyRetention();
                     lastRetention = DateTime.UtcNow;
                 }
+                _config.Flush(onlyWhenDue: true);
             }
             catch (Exception ex)
             {
@@ -79,6 +80,13 @@ public class UpdaterService : BackgroundService
             }
             try { await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken); } catch { }
         }
+    }
+
+    /// <summary>The runtime state that is only in memory (when the sources were last asked, when the rules last ran) is written at shutdown.</summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        _config.Flush();
     }
 
     /// <summary>
@@ -153,12 +161,22 @@ public class UpdaterService : BackgroundService
         }
     }
 
+    // A poll that only moves LastChecked is kept in memory (ConfigService.MutateState); a new address, label or error is saved at once.
     private void MutateGroup(string groupId, Action<SourceGroup> change) =>
-        _config.Mutate(c =>
+        _config.MutateState(c =>
         {
             var group = c.Sources.FirstOrDefault(x => x.Id == groupId);
-            if (group != null) change(group);
+            if (group == null) return false;
+            var before = Fingerprint(group);
+            change(group);
+            return Fingerprint(group) != before;
         });
+
+    internal static string Fingerprint(SourceGroup group)
+        => string.Join('|', group.Entries.Select(e => $"{e.Id};{e.Label};{e.InterfaceName};{e.CurrentIp};{e.CurrentIpv6};{e.LastError}"));
+
+    internal static string Fingerprint(Rule rule)
+        => $"{rule.LastResult};{rule.LastValue};{rule.LastUsedSourceId};{rule.FailCount};{rule.LastChange:O};{rule.LastSourceSignature}";
 
     private void MarkEntriesFailed(string groupId, string error) =>
         MutateGroup(groupId, g =>
@@ -352,11 +370,15 @@ public class UpdaterService : BackgroundService
 
     // ---- rules ----
 
+    // A run that only moves LastRun is kept in memory; a new result, value, source or failure count is saved at once.
     private void MutateRule(string ruleId, Action<Rule> change) =>
-        _config.Mutate(c =>
+        _config.MutateState(c =>
         {
             var rule = c.Rules.FirstOrDefault(x => x.Id == ruleId);
-            if (rule != null) change(rule);
+            if (rule == null) return false;
+            var before = Fingerprint(rule);
+            change(rule);
+            return Fingerprint(rule) != before;
         });
 
     private async Task RunRulesAsync(CancellationToken ct, bool force = false)

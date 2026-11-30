@@ -7,6 +7,11 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <RootNamespace>Matddns</RootNamespace>
     <AssemblyName>Matddns</AssemblyName>
+    <!-- Light: the web SDK picks the server GC (a heap per core); a DDNS updater has little to collect, so the workstation GC without a background
+         thread keeps the process small. No translated resources of the packages either (the app is English). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,6 +22,8 @@
     <PackageReference Include="MailKit" Version="4.18.2" />
     <!-- MimeKit brings Pkcs 10.0.0, which has a known vulnerability (GHSA-846f-f764-76mx): take the patched one. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <!-- The region block: the reader of the country database (.mmdb, memory-mapped; no other dependency). -->
+    <PackageReference Include="MaxMind.Db" Version="5.3.0" />
   </ItemGroup>
 
   <ItemGroup>

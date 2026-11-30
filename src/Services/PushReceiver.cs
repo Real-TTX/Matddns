@@ -88,10 +88,12 @@ public class PushReceiver
 
         // normal receiver: store into the single entry; the updater writes it via its rules
         var changed = false;
-        _config.Mutate(c =>
+        // a router that reports the same address every few minutes only moves LastChecked: kept in memory, not written to config.json each time
+        _config.MutateState(c =>
         {
             var g = c.Sources.FirstOrDefault(s => s.Id == grp.Id);
-            if (g == null) return;
+            if (g == null) return false;
+            var before = UpdaterService.Fingerprint(g);
             if (g.Entries.Count == 0) g.Entries.Add(new SourceEntry { Label = "Pushed IP" });
             var e = g.Entries[0];
             // only touch the families that were supplied; keep the other one as-is
@@ -100,6 +102,7 @@ public class PushReceiver
             e.Label = "Pushed IP";
             e.LastChecked = DateTime.UtcNow;
             e.LastError = null;
+            return UpdaterService.Fingerprint(g) != before;
         });
 
         _log.Log(LogLevel.Info, $"src:{grp.Name}", $"push from {callerIp ?? "?"}: {joined}{(changed ? " (changed)" : " (unchanged)")}");
@@ -146,16 +149,18 @@ public class PushReceiver
         }
 
         // record the pushed host as a per-hostname entry (for display / state)
-        _config.Mutate(c =>
+        _config.MutateState(c =>
         {
             var g = c.Sources.FirstOrDefault(s => s.Id == grp.Id);
-            if (g == null) return;
+            if (g == null) return false;
+            var before = UpdaterService.Fingerprint(g);
             var e = g.Entries.FirstOrDefault(x => string.Equals(x.Label, host, StringComparison.OrdinalIgnoreCase));
             if (e == null) { e = new SourceEntry { Label = host }; g.Entries.Add(e); }
             if (newV4 != null) e.CurrentIp = newV4;
             if (newV6 != null) e.CurrentIpv6 = newV6;
             e.LastChecked = DateTime.UtcNow;
             e.LastError = any ? null : err;
+            return UpdaterService.Fingerprint(g) != before;
         });
 
         if (!any)

@@ -57,7 +57,7 @@ public sealed class MatddnsPlatform(
             MatSection.Actions("runNow", "open", "sources", "log"));
         o.Page("settings", T("Einstellungen", "Settings"), "settings",
             MatSection.Form(T("Allgemein", "General"), "timeZone", "anonymousDashboard"),
-            MatSection.Form(T("Protokoll", "Log"), "minLogLevel", "logRetentionDays"),
+            MatSection.Form(T("Protokoll", "Log"), "logEnabled", "minLogLevel", "logRetentionDays", "liveLogEnabled", "historyEnabled"),
             MatSection.Actions("openSystem"));
         o.Page("notifications", T("Benachrichtigungen", "Notifications"), "bell",
             MatSection.Form(T("Wann", "When"), "notifyOnChange", "notifyOnFailure", "notifyOnSource"),
@@ -89,8 +89,23 @@ public sealed class MatddnsPlatform(
         {
             Hint = T("Zeigt die Übersicht (nur lesend) auch ohne Anmeldung.", "Shows the dashboard (read-only) without a sign-in."),
         });
+        var logOn = MatField.When(("logEnabled", true));
+        o.Field(new MatField("logEnabled", T("Protokoll schreiben", "Write the log"), "bool")
+        {
+            Hint = T("Aus: Matddns schreibt kein Protokoll mehr.", "Off: Matddns writes no log at all."),
+        });
+        o.Field(new MatField("liveLogEnabled", T("Live-Protokoll", "Live log"), "bool")
+        {
+            Hint = T("Die Protokollseite zeigt neue Einträge sofort, die Übersicht aktualisiert sich selbst. Aus: nichts wird gestreamt.",
+                "The Log page shows new entries at once and the dashboard updates itself. Off: nothing is streamed."),
+        });
+        o.Field(new MatField("historyEnabled", T("Verlauf der IP-Wechsel", "History of IP changes"), "bool")
+        {
+            Hint = T("Aus: kein IP-Wechsel wird mehr gespeichert; Benachrichtigungen kommen weiter.", "Off: no IP change is kept; notifications still go out."),
+        });
         o.Field(new MatField("minLogLevel", T("Kleinste Protokollstufe", "Minimum log level"), "select")
         {
+            ShowIf = logOn,
             Required = true,
             Options =
             [
@@ -103,6 +118,7 @@ public sealed class MatddnsPlatform(
         });
         o.Field(new MatField("logRetentionDays", T("Protokoll aufbewahren (Tage)", "Keep the log (days)"), "number")
         {
+            ShowIf = logOn,
             Required = true,
             Min = 0,
             Max = SettingsService.MaxRetentionDays,
@@ -257,6 +273,9 @@ public sealed class MatddnsPlatform(
         {
             ["timeZone"] = s.TimeZone,
             ["anonymousDashboard"] = s.AnonymousDashboard,
+            ["logEnabled"] = s.LogEnabled,
+            ["liveLogEnabled"] = s.LiveLogEnabled,
+            ["historyEnabled"] = s.HistoryEnabled,
             ["minLogLevel"] = s.MinLogLevel.ToString(),
             ["logRetentionDays"] = s.LogRetentionDays,
             ["notifyOnChange"] = n.OnChange,
@@ -392,9 +411,10 @@ public sealed class MatddnsPlatform(
             else if (!SettingsService.IsKnownTimeZone(zone)) errors["timeZone"] = call.T("Unbekannte Zeitzone (etwa Europe/Berlin, leer = UTC).", "Unknown time zone (such as Europe/Berlin, empty = UTC).");
         }
 
-        bool? anonymous = values.TryGetValue("anonymousDashboard", out var a) && a.ValueKind is JsonValueKind.True or JsonValueKind.False
-            ? a.ValueKind == JsonValueKind.True
+        bool? Switch(string key) => values.TryGetValue(key, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? v.ValueKind == JsonValueKind.True
             : null;
+        var anonymous = Switch("anonymousDashboard");
 
         var change = NotificationChange(values, errors, call);
         if (errors.Count > 0) return Task.FromResult<IReadOnlyDictionary<string, string>>(errors);
@@ -413,7 +433,9 @@ public sealed class MatddnsPlatform(
             }
         }
 
-        var problems = settings.Change(new GeneralSettingsChange(level, days, zone, anonymous), $"the platform API ({call.Caller})");
+        var problems = settings.Change(
+            new GeneralSettingsChange(level, days, zone, anonymous, Switch("logEnabled"), Switch("liveLogEnabled"), Switch("historyEnabled")),
+            $"the platform API ({call.Caller})");
         return Task.FromResult(problems);
     }
 

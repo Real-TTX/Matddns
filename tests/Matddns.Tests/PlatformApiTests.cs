@@ -86,7 +86,7 @@ public sealed class PlatformDefinitionTests(MatddnsFactory site) : IClassFixture
     /// <summary>The keys of /api/configure: the general settings and the notifications.</summary>
     internal static readonly string[] ConfigureKeys =
     [
-        "timeZone", "anonymousDashboard", "minLogLevel", "logRetentionDays",
+        "timeZone", "anonymousDashboard", "logEnabled", "liveLogEnabled", "historyEnabled", "minLogLevel", "logRetentionDays",
         "notifyOnChange", "notifyOnFailure", "notifyOnSource", "mailEnabled", "mailHost", "mailPort", "mailTls", "mailUsername", "mailPassword", "mailFrom", "mailTo",
         "webhookEnabled", "webhookFormat", "webhookUrl",
     ];
