@@ -42,7 +42,7 @@
                     var dynForZone = Model.DynamicRules.Where(r => r.DomainGroupId == g.Id).ToList();
                     var childCount = entries.Count + dynForZone.Count;
                     <tr class="md-parent @(childCount > 0 ? "has-children" : "")">
-                        <td data-label="Name"><div class="mat-table__name"><a href="/Domains/Edit?id=@g.Id">@g.Name</a><partial name="_ManagedBadge" model="g.ManagedBy" /></div></td>
+                        <td data-label="Name" class="mat-table__primary"><div class="mat-table__name"><a href="/Domains/Edit?id=@g.Id">@g.Name</a><partial name="_ManagedBadge" model="g.ManagedBy" /></div></td>
                         <td data-label="Provider" class="mat-hide-sm"><span class="mat-tag">@Labels.Domain(g.Kind)</span> @if (dynForZone.Count > 0) { <span class="mat-tag">dynamic</span> }</td>
                         <td data-label="Records" class="mat-muted">@entries.Count record@(entries.Count == 1 ? "" : "s")</td>
                         <td data-label="Type"></td>

@@ -31,6 +31,7 @@ public class StatusService
 
         var sources = cfg.Sources.Select(s => new SourceStatus
         {
+            Id = s.Id,
             Name = s.Name,
             Kind = s.Kind.ToString(),
             IntervalSeconds = s.IntervalSeconds,
@@ -72,6 +73,7 @@ public class StatusService
 
             return new RuleStatus
             {
+                Id = r.Id,
                 Target = de?.Hostname ?? "(missing)",
                 Type = (de?.Type ?? DnsRecordType.A).ToString(),
                 Group = dg?.Name,
@@ -230,6 +232,10 @@ public class IpChangeItem
 
 public class SourceStatus
 {
+    /// <summary>For the links of the pages; not in the JSON of /api/state, which keeps the shape monitors know.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Id { get; set; } = "";
+
     public string Name { get; set; } = "";
     public string Kind { get; set; } = "";
     public int IntervalSeconds { get; set; }
@@ -249,6 +255,10 @@ public class EntryStatus
 
 public class RuleStatus
 {
+    /// <summary>For the links of the pages; not in the JSON of /api/state.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Id { get; set; } = "";
+
     public string Target { get; set; } = "";
     public string Type { get; set; } = "";
     public string? Group { get; set; }
