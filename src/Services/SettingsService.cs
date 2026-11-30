@@ -4,10 +4,17 @@ using MatPlatform;
 namespace Matddns.Services;
 
 /// <summary>The general settings (System page) as values: what the Mat platform contract reads and changes (<c>/api/configure</c>).</summary>
-public sealed record GeneralSettings(LogLevel MinLogLevel, int LogRetentionDays, string TimeZone, bool AnonymousDashboard);
+public sealed record GeneralSettings(
+    LogLevel MinLogLevel, int LogRetentionDays, string TimeZone, bool AnonymousDashboard,
+    bool LogEnabled = true, bool LiveLogEnabled = true, bool HistoryEnabled = true);
 
 /// <summary>A change of the general settings: null = unchanged.</summary>
-public sealed record GeneralSettingsChange(LogLevel? MinLogLevel = null, int? LogRetentionDays = null, string? TimeZone = null, bool? AnonymousDashboard = null);
+public sealed record GeneralSettingsChange(
+    LogLevel? MinLogLevel = null, int? LogRetentionDays = null, string? TimeZone = null, bool? AnonymousDashboard = null,
+    bool? LogEnabled = null, bool? LiveLogEnabled = null, bool? HistoryEnabled = null);
+
+/// <summary>A change of the region block; <see cref="Countries"/> is the text of the form (<c>DE, AT</c>).</summary>
+public sealed record RegionBlockChange(bool Enabled, RegionMode Mode, string? Countries, bool Updates, bool Pages, bool Apis);
 
 /// <summary>
 /// A change of the notification settings: null = unchanged (so an empty password or webhook URL of a form is passed as null to keep the stored one;
@@ -65,7 +72,9 @@ public class SettingsService
     }
 
     public GeneralSettings Get()
-        => _config.Read(c => new GeneralSettings(c.Settings.MinLogLevel, c.Settings.LogRetentionDays, c.Settings.TimeZone ?? "", c.Settings.AnonymousDashboard));
+        => _config.Read(c => new GeneralSettings(
+            c.Settings.MinLogLevel, c.Settings.LogRetentionDays, c.Settings.TimeZone ?? "", c.Settings.AnonymousDashboard,
+            c.Settings.LogEnabled, c.Settings.LiveLogEnabled, c.Settings.HistoryEnabled));
 
     /// <summary>Whether <paramref name="id"/> is a time zone this system knows (empty = UTC).</summary>
     public static bool IsKnownTimeZone(string id)
@@ -97,6 +106,10 @@ public class SettingsService
             problems["minLogLevel"] = "Unknown log level.";
         if (problems.Count > 0) return problems;
 
+        // Switching the log off is the last entry it gets: written before, while it is still on.
+        var logGoesOff = change.LogEnabled == false && _log.Enabled;
+        if (logGoesOff) _log.Log(LogLevel.Info, "settings", $"log switched off by {who}");
+
         var changed = new List<string>();
         _config.Mutate(c =>
         {
@@ -108,14 +121,69 @@ public class SettingsService
                 changed.Add($"time zone {(c.Settings.TimeZone.Length == 0 ? "UTC" : c.Settings.TimeZone)}");
             }
             if (change.AnonymousDashboard is { } anon && anon != c.Settings.AnonymousDashboard) { c.Settings.AnonymousDashboard = anon; changed.Add($"anonymous dashboard {(anon ? "on" : "off")}"); }
+            if (change.LogEnabled is { } logOn && logOn != c.Settings.LogEnabled) { c.Settings.LogEnabled = logOn; changed.Add($"log {(logOn ? "on" : "off")}"); }
+            if (change.LiveLogEnabled is { } liveOn && liveOn != c.Settings.LiveLogEnabled) { c.Settings.LiveLogEnabled = liveOn; changed.Add($"live log {(liveOn ? "on" : "off")}"); }
+            if (change.HistoryEnabled is { } historyOn && historyOn != c.Settings.HistoryEnabled) { c.Settings.HistoryEnabled = historyOn; changed.Add($"history of IP changes {(historyOn ? "on" : "off")}"); }
         });
 
         if (changed.Count > 0)
         {
             _log.ApplyRetention();
-            _log.Log(LogLevel.Info, "settings", $"changed by {who}: {string.Join(", ", changed)}");
+            if (!logGoesOff) _log.Log(LogLevel.Info, "settings", $"changed by {who}: {string.Join(", ", changed)}");
         }
 
+        return problems;
+    }
+
+    /// <summary>The region block as it is stored.</summary>
+    public RegionBlockSettings GetRegionBlock() => _config.Read(c => new RegionBlockSettings
+    {
+        Enabled = c.Settings.RegionBlock.Enabled,
+        Mode = c.Settings.RegionBlock.Mode,
+        Countries = c.Settings.RegionBlock.Countries.ToList(),
+        Updates = c.Settings.RegionBlock.Updates,
+        Pages = c.Settings.RegionBlock.Pages,
+        Apis = c.Settings.RegionBlock.Apis,
+    });
+
+    /// <summary>
+    /// Checks and saves the region block; answers the problems by key (<c>countries</c>, <c>scope</c>, <c>self</c>) and saves nothing when there is one.
+    /// <paramref name="check"/> decides an address under the new settings (the guard) and <paramref name="caller"/> is the address of the person saving: a block
+    /// that would shut out that very person from the pages is refused (whoever is on the LAN is never shut out).
+    /// </summary>
+    public IReadOnlyDictionary<string, string> ChangeRegionBlock(RegionBlockChange change, string who, System.Net.IPAddress? caller, Func<System.Net.IPAddress?, RegionBlockSettings, RegionVerdict> check)
+    {
+        var problems = new Dictionary<string, string>();
+        var countries = RegionGuard.ParseCountries(change.Countries, out var wrong);
+        if (wrong.Count > 0) problems["countries"] = $"Not a country code: {string.Join(", ", wrong)}. Use two letters such as DE or AT.";
+        else if (change.Enabled && countries.Count == 0) problems["countries"] = "Name at least one country.";
+        if (change.Enabled && !change.Updates && !change.Pages && !change.Apis) problems["scope"] = "Choose what the region block guards.";
+        if (!Enum.IsDefined(change.Mode)) problems["mode"] = "Unknown mode.";
+        if (problems.Count > 0) return problems;
+
+        var settings = new RegionBlockSettings
+        {
+            Enabled = change.Enabled,
+            Mode = change.Mode,
+            Countries = countries,
+            Updates = change.Updates,
+            Pages = change.Pages,
+            Apis = change.Apis,
+        };
+        if (settings.Enabled && settings.Pages && check(caller, settings) is { Allowed: false } verdict)
+        {
+            problems["self"] = verdict.Country is { } country
+                ? $"This would block you yourself: your address is in {country}. Allow {country} or leave the pages unguarded."
+                : $"This would block you yourself ({verdict.Reason}). Leave the pages unguarded until the country database is there.";
+            return problems;
+        }
+
+        // a new object, never changed in place: the guard reads it without the lock
+        _config.Mutate(c => c.Settings.RegionBlock = settings);
+        var scope = string.Join(", ", new[] { settings.Updates ? "updates" : null, settings.Pages ? "pages" : null, settings.Apis ? "APIs" : null }.Where(s => s != null));
+        _log.Log(LogLevel.Info, "settings", settings.Enabled
+            ? $"region block changed by {who}: {(settings.Mode == RegionMode.Allow ? "only" : "all but")} {string.Join(", ", settings.Countries)} for {scope}"
+            : $"region block switched off by {who}");
         return problems;
     }
 

@@ -36,8 +36,13 @@ builder.Services.AddHttpClient();
 
 builder.Services.AddSingleton(new PathOptions(dataDir));
 builder.Services.AddSingleton<ConfigService>();
+builder.Services.AddSingleton<LiveFeed>();
 builder.Services.AddSingleton<LogService>();
 builder.Services.AddSingleton<HistoryService>();
+// The region block: the country database (DB-IP Lite, downloaded while the block is on) and the guard in front of everything.
+builder.Services.AddSingleton<GeoIpService>();
+builder.Services.AddSingleton<RegionGuard>();
+builder.Services.AddHostedService<GeoIpUpdater>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<PublicIpClient>();
 builder.Services.AddSingleton<DnsLookupClient>();
@@ -162,6 +167,9 @@ if (Environment.GetEnvironmentVariable("MATDDNS_FORWARDED_HEADERS")?.Trim().ToLo
     app.UseForwardedHeaders(fho);
 }
 
+// The region block decides on the caller's address before anything else of Matddns answers (System -> Region block).
+app.UseRegionBlock();
+
 app.Use(async (ctx, next) =>
 {
     ctx.Response.Headers.XContentTypeOptions = "nosniff";
@@ -193,6 +201,58 @@ app.MapRazorPages();
 
 // Liveness + public monitoring endpoints (no authentication, for monitoring software).
 app.MapGet("/healthz", () => "ok").AllowAnonymous();
+
+// The live feed of the signed-in pages (server-sent events): "state" when something changed (the dashboard reads itself again) and, with ?log=1,
+// every new log entry (the Log page). Off (System -> Log: Live log) it answers 204, which tells the browser not to try again.
+app.MapGet("/live", async (HttpContext ctx, LiveFeed feed, IHostApplicationLifetime lifetime) =>
+{
+    using var subscription = feed.Subscribe(log: ctx.Request.Query["log"] == "1");
+    if (subscription == null)
+    {
+        ctx.Response.StatusCode = feed.Enabled ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status204NoContent;
+        return;
+    }
+
+    ctx.Response.Headers.ContentType = "text/event-stream";
+    ctx.Response.Headers.CacheControl = "no-cache, no-store";
+    ctx.Response.Headers["X-Accel-Buffering"] = "no"; // no buffering in a reverse proxy
+    using var stop = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, lifetime.ApplicationStopping);
+    // A stream ends after ten minutes and the browser opens a new one: the sign-in is checked again, so a session that was ended does not keep listening.
+    stop.CancelAfter(TimeSpan.FromMinutes(10));
+    var ct = stop.Token;
+    var json = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+    try
+    {
+        // the headers at once, so the page knows it is connected; "retry" is how long the browser waits before it connects again
+        await ctx.Response.WriteAsync("retry: 5000\n\n", ct);
+        await ctx.Response.Body.FlushAsync(ct);
+        while (!ct.IsCancellationRequested)
+        {
+            using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            heartbeat.CancelAfter(TimeSpan.FromSeconds(25));
+            try
+            {
+                if (!await subscription.Reader.WaitToReadAsync(heartbeat.Token)) break; // the live feed was switched off
+                while (subscription.Reader.TryRead(out var e))
+                {
+                    var data = e.Entry is { } entry
+                        ? System.Text.Json.JsonSerializer.Serialize(new { time = entry.Timestamp, level = entry.Level.ToString(), source = entry.Source, message = entry.Message }, json)
+                        : "{}";
+                    await ctx.Response.WriteAsync($"event: {e.Kind}\ndata: {data}\n\n", ct);
+                }
+                await ctx.Response.Body.FlushAsync(ct);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // a comment now and then keeps the connection open through proxies and finds a page that is gone
+                await ctx.Response.WriteAsync(": keep-alive\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+            }
+        }
+    }
+    catch (OperationCanceledException) { /* the page went away or Matddns stops */ }
+    catch (IOException) { /* the connection broke */ }
+}).RequireAuthorization();
 
 // The platform contract (/api, /api/state with a key or token, /api/configure, /api/actions/{id}) and its /api/health, which also
 // carries the old monitoring fields (sources, rules, ipChanges): one answer for the monitors and the platform.
@@ -266,6 +326,8 @@ app.MapGet("/update", DynDns2Update).AllowAnonymous().RequireRateLimiting("api")
 app.MapManagementApi();
 
 app.Services.GetRequiredService<ConfigService>().EnsureLoaded();
+// the live feed listens to the changes of the configuration from the start
+app.Services.GetRequiredService<LiveFeed>();
 // An install from before the history of IP changes: take the updates of the log over once.
 app.Services.GetRequiredService<HistoryService>().SeedFrom(
     app.Services.GetRequiredService<LogService>().EntriesOfLevel(Matddns.Services.LogLevel.Update, HistoryService.MaxEntries).Reverse());

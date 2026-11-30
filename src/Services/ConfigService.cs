@@ -36,7 +36,16 @@ public class ConfigService
     }
 
     /// <summary>Latest config schema version. Bump this and append a step to <see cref="Migrations"/> when the data shape changes.</summary>
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
+
+    /// <summary>
+    /// How long a change of the runtime state alone (when a source was last asked, when a rule last ran) may stay unsaved. Such a change is kept in memory
+    /// and written with the next real change or after this time, so a quiet install does not rewrite config.json with every poll.
+    /// </summary>
+    public static readonly TimeSpan StateSaveInterval = TimeSpan.FromMinutes(10);
+
+    private DateTime _lastSave = DateTime.MinValue;
+    private bool _stateDirty;
 
     public void EnsureLoaded()
     {
@@ -79,6 +88,13 @@ public class ConfigService
 
             _config.PendingDeletes ??= new();
             var changed = RunMigrations(_config);
+            // a hand-edited file may carry null for a whole section: the rest of the app relies on them
+            _config.Settings ??= new AppSettings();
+            _config.Settings.RegionBlock ??= new RegionBlockSettings();
+            _config.Settings.RegionBlock.Countries ??= new();
+            _config.Settings.Notifications ??= new NotificationSettings();
+            _config.Settings.Notifications.Mail ??= new MailSettings();
+            _config.Settings.Notifications.Webhook ??= new WebhookSettings();
 
             // migrate the legacy single Auth account into the Users list
             if (_config.Users.Count == 0 && !string.IsNullOrEmpty(_config.Auth.PasswordHash))
@@ -110,6 +126,7 @@ public class ConfigService
     {
         MigrateV0ToV1,
         MigrateV1ToV2,
+        MigrateV2ToV3,
     };
 
     /// <summary>
@@ -165,6 +182,25 @@ public class ConfigService
         }
     }
 
+    /// <summary>
+    /// v2 → v3: the switches of the log, the live log and the history of IP changes (on: what an install did before) and the region block (off).
+    /// Written out, so a file that was saved by v3 says what it does; settings that are missing or null are made whole.
+    /// </summary>
+    private static void MigrateV2ToV3(AppConfig cfg)
+    {
+        cfg.Settings ??= new AppSettings();
+        cfg.Settings.LogEnabled = true;
+        cfg.Settings.LiveLogEnabled = true;
+        cfg.Settings.HistoryEnabled = true;
+        cfg.Settings.RegionBlock = new RegionBlockSettings();
+    }
+
+    /// <summary>
+    /// Raised after a change that matters was made (a page or the API saved something, a source got a new address, a rule a new result); not for a time
+    /// stamp alone. The live feed tells the open dashboards. Raised outside the lock: a handler may read the configuration.
+    /// </summary>
+    public event Action? Changed;
+
     public void Mutate(Action<AppConfig> mutator)
     {
         lock (_lock)
@@ -176,6 +212,39 @@ public class ConfigService
             RuleTargets.ResetChanged(targets, _config); // a rule whose record or account changed writes again
             SaveInternal();
         }
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// A change of the runtime state (the addresses of the sources, the results of the rules) by the updater or the DynDNS receiver. <paramref name="change"/>
+    /// answers whether something that matters changed (an address, an error, a result); then the file is written now, otherwise (only a time stamp) at the
+    /// latest after <see cref="StateSaveInterval"/>, with the next change or at <see cref="Flush"/>.
+    /// </summary>
+    public void MutateState(Func<AppConfig, bool> change)
+    {
+        bool matters;
+        lock (_lock)
+        {
+            matters = change(_config);
+            if (matters || DateTime.UtcNow - _lastSave >= StateSaveInterval) SaveInternal();
+            else _stateDirty = true;
+        }
+        if (matters) Changed?.Invoke();
+    }
+
+    /// <summary>Writes a runtime state that is still only in memory (at shutdown, and by the updater when it is due).</summary>
+    public void Flush(bool onlyWhenDue = false)
+    {
+        lock (_lock)
+        {
+            if (_stateDirty && (!onlyWhenDue || DateTime.UtcNow - _lastSave >= StateSaveInterval)) SaveInternal();
+        }
+    }
+
+    /// <summary>True while a change of the runtime state is only in memory (for the tests).</summary>
+    internal bool HasUnsavedState
+    {
+        get { lock (_lock) return _stateDirty; }
     }
 
     /// <summary>
@@ -185,6 +254,7 @@ public class ConfigService
     /// </summary>
     public T Transact<T>(Func<AppConfig, T> change)
     {
+        T result;
         lock (_lock)
         {
             var snapshot = CloneFrom(_config);
@@ -192,11 +262,10 @@ public class ConfigService
             {
                 var owned = OwnedRecords.Of(_config);
                 var targets = RuleTargets.Of(_config);
-                var result = change(_config);
+                result = change(_config);
                 OwnedRecords.TrackLeft(owned, _config);
                 RuleTargets.ResetChanged(targets, _config);
                 SaveInternal();
-                return result;
             }
             catch
             {
@@ -204,6 +273,8 @@ public class ConfigService
                 throw;
             }
         }
+        Changed?.Invoke();
+        return result;
     }
 
     /// <summary>
@@ -242,6 +313,8 @@ public class ConfigService
 
         RunMigrations(incoming);
         incoming.Settings ??= new AppSettings();
+        incoming.Settings.RegionBlock ??= new RegionBlockSettings();
+        incoming.Settings.RegionBlock.Countries ??= new();
         incoming.Settings.Notifications ??= new NotificationSettings();
         incoming.Settings.Notifications.Mail ??= new MailSettings();
         incoming.Settings.Notifications.Webhook ??= new WebhookSettings();
@@ -268,6 +341,7 @@ public class ConfigService
             OwnedRecords.TrackLeft(owned, _config); // a record Matddns created whose entry is not in the import is deleted at the provider
             SaveInternal();
         }
+        Changed?.Invoke();
         return new ImportResult(incoming.Sources.Count, incoming.Domains.Count, incoming.Rules.Count);
     }
 
@@ -279,6 +353,8 @@ public class ConfigService
     private void SaveInternal()
     {
         if (_saveBlocked) return; // an unreadable config.json we couldn't back up — never clobber it
+        _stateDirty = false;
+        _lastSave = DateTime.UtcNow;
         var json = JsonSerializer.Serialize(_config, JsonOpts);
         var tmp = _paths.ConfigFile + ".tmp";
         var bytes = System.Text.Encoding.UTF8.GetBytes(json);

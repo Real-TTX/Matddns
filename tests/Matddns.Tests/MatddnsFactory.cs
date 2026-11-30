@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Matddns.Models;
 using Matddns.Services;
 using Matddns.Api;
+using Microsoft.AspNetCore.Builder;
 using MatPlatform;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -44,15 +45,20 @@ public class MatddnsFactory : WebApplicationFactory<Program>
     private readonly bool _reachable;
     private readonly IReadOnlyDictionary<string, string>? _smtp;
     private readonly bool _keyLimit;
+    private readonly string? _geoIpDb;
+
+    /// <summary>The header a test sets to be called from that address (the region block decides by it); without it the request has no address.</summary>
+    public const string RemoteAddressHeader = "X-Test-Remote-Address";
 
     public MatddnsFactory()
         : this(platformKey: true, engineKey: true, authority: null)
     {
     }
 
-    protected MatddnsFactory(bool platformKey, bool engineKey, string? authority, bool reachable = true, IReadOnlyDictionary<string, string>? smtp = null, bool keyLimit = false)
+    protected MatddnsFactory(bool platformKey, bool engineKey, string? authority, bool reachable = true, IReadOnlyDictionary<string, string>? smtp = null, bool keyLimit = false, string? geoIpDb = null)
     {
         _keyLimit = keyLimit;
+        _geoIpDb = geoIpDb;
         _smtp = smtp;
         _platformKey = platformKey;
         _engineKey = engineKey;
@@ -75,6 +81,7 @@ public class MatddnsFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable(MatPlatformSettings.ClientSecretVariable, _authority is null ? null : "test-secret");
         Environment.SetEnvironmentVariable(MatPlatformSettings.InternalUrlVariable, null);
         Environment.SetEnvironmentVariable(MatFrameAncestors.Variable, null); // FramedMatddnsFactory sets it through UseSetting
+        Environment.SetEnvironmentVariable(GeoIpService.PathVariable, _geoIpDb);
         foreach (var variable in SmtpVariables) Environment.SetEnvironmentVariable(variable, _smtp?.GetValueOrDefault(variable));
     }
 
@@ -94,6 +101,7 @@ public class MatddnsFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IHostedService>();
+            services.AddSingleton<IStartupFilter, RemoteAddressFromHeader>();
             // The test classes share one address and send wrong keys on purpose: only KeyLimitFactory has the real limit of wrong keys.
             if (!_keyLimit) services.Replace(ServiceDescriptor.Singleton(new KeyFailureLimiter(100_000)));
 
@@ -227,4 +235,19 @@ internal static partial class SignIn
 
     [GeneratedRegex(@"name=""__RequestVerificationToken"" type=""hidden"" value=""([^""]+)""")]
     private static partial Regex TokenRegex();
+}
+
+/// <summary>Takes the address of the caller from <see cref="MatddnsFactory.RemoteAddressHeader"/>: the in-memory server has none of its own.</summary>
+internal sealed class RemoteAddressFromHeader : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (http, inner) =>
+        {
+            if (IPAddress.TryParse(http.Request.Headers[MatddnsFactory.RemoteAddressHeader].ToString(), out var address))
+                http.Connection.RemoteIpAddress = address;
+            await inner(http);
+        });
+        next(app);
+    };
 }

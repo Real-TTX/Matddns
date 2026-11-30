@@ -92,7 +92,7 @@ public class StatusService
         var ruleIssues = rules.Count(r => r.Issue);
 
         var updates = _history.All();
-        var errors24h = _log.EntriesOfLevel(LogLevel.Error, 1000).Count(e => e.Timestamp >= now.AddHours(-24));
+        var errors24h = _log.ErrorsSince(now.AddHours(-24));
 
         return new StatusSnapshot
         {
@@ -163,7 +163,7 @@ public class StatusService
             records.Count,
             records.Count(r => r.LastResult != null && r.LastResult.StartsWith("ok", StringComparison.OrdinalIgnoreCase)),
             cfg.Rules.Max(r => r.LastChange),
-            _log.EntriesOfLevel(LogLevel.Error, 1).FirstOrDefault());
+            _log.LastError);
 
         static bool Has(string? s) => !string.IsNullOrEmpty(s);
     }
