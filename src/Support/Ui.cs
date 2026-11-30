@@ -23,8 +23,9 @@ public static partial class Ui
     }
 
     /// <summary>
-    /// The logo tile of the toolkit (it rounds and sizes it) with the icon of the app in it: the simple one in the menu, the one with the
-    /// dots where there is room (<c>lg</c>). The files are full-bleed so that no edge of the accent shows around them.
+    /// The logo tile of the toolkit (it rounds and sizes it) with the icon of the app in it (the globe of the sprite in the loop of an update,
+    /// white on the accent): the simple one in the menu, the one with the latitudes where there is room (<c>lg</c>). The files are full-bleed
+    /// so that no edge of the accent shows around them.
     /// </summary>
     public static IHtmlContent Logo(string size = "md")
     {
