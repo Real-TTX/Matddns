@@ -24,6 +24,9 @@
     // What a page did and told through a redirect (SHELL-12): "done" is a toast, something to read is an alert at the top of the content.
     var notice = TempData["Notice"] as string;
     var error = TempData["Error"] as string;
+
+    // The live feed is for signed-in people and only while it is on (System -> Log); a page without it falls back to AutoRefresh.
+    var live = signedIn && ViewData["Live"] is string && Config.Read(c => c.Settings.LiveLogEnabled);
 }
 <!DOCTYPE html>
 <html lang="en" data-app="@Ui.App.Id">
@@ -125,16 +128,21 @@
                         }
                     </ol>
                 </nav>
-                @if (ViewData["Refresh"] is true)
+                @if (ViewData["Refresh"] is true || IsSectionDefined("TopbarActions"))
                 {
                     <div class="mat-topbar__actions">
-                        <a class="mat-btn mat-btn--ghost mat-btn--icon" href="@Context.Request.Path" data-tip="Refresh" aria-label="Refresh">@Ui.Icon("refresh")</a>
+                        @if (ViewData["Refresh"] is true)
+                        {
+                            <a class="mat-btn mat-btn--ghost mat-btn--icon" href="@Context.Request.Path@Context.Request.QueryString" data-tip="Refresh" aria-label="Refresh">@Ui.Icon("refresh")</a>
+                        }
+                        @await RenderSectionAsync("TopbarActions", required: false)
                     </div>
                 }
             </header>
 
-            @* data-autorefresh only exists on pages that asked for it: a page with a form must never reload by itself. *@
-            <main class="mat-page @(width == "narrow" ? "mat-page--narrow" : width == "wide" ? "mat-page--wide" : "")" id="main" data-reconnect="@(ViewData["Reconnect"] ?? "keep")" @(ViewData["AutoRefresh"] is int refreshMs ? Html.Raw($"data-autorefresh=\"{refreshMs}\"") : null)>
+            @* data-autorefresh only exists on pages that asked for it: a page with a form must never reload by itself. data-live ("state" or "log") opens the live
+               feed (/live) for a signed-in person while the live log is on; while it is connected the page does not reload by the clock. *@
+            <main class="mat-page @(width == "narrow" ? "mat-page--narrow" : width == "wide" ? "mat-page--wide" : "")" id="main" data-reconnect="@(ViewData["Reconnect"] ?? "keep")" @(ViewData["AutoRefresh"] is int refreshMs ? Html.Raw($"data-autorefresh=\"{refreshMs}\"") : null) @(live ? Html.Raw($"data-live=\"{Ui.Encode(ViewData["Live"] as string)}\"") : null)>
                 @if (!string.IsNullOrEmpty(error))
                 {
                     <div class="mat-alert mat-alert--danger" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body">@error</div></div>

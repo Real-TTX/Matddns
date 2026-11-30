@@ -25,6 +25,12 @@ a, button, input, select, textarea, label, summary, [role="button"] { touch-acti
   .mat-table tr.md-child.is-last { padding-bottom: var(--mat-space-3); }
   .mat-table tr.md-child td { padding: var(--mat-space-1) 0; }
   .md-child__name { padding-left: 0; }
+  /* one line per child: the source, its address and its state, without the labels of the columns (the parent card names them) */
+  .mat-table > tbody > tr.md-child { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--mat-space-3); }
+  .mat-table > tbody > tr.md-child > td { display: block; width: auto; min-width: 0; text-align: left; }
+  .mat-table > tbody > tr.md-child > td::before { content: none; }
+  .mat-table > tbody > tr.md-child > td:empty { display: none; }
+  .mat-table > tbody > tr.md-child > td:first-child { flex: 1 1 100%; }
 }
 
 /* The order of the sources of a rule: index, name, the target of a CNAME, and the buttons that move or remove it. */
@@ -47,4 +53,46 @@ a, button, input, select, textarea, label, summary, [role="button"] { touch-acti
   .md-failover__row--cname { grid-template-columns: 2rem minmax(0, 1fr) auto; }
   .md-failover__row--cname > :nth-child(3) { grid-column: 2 / -1; grid-row: 2; }
   .md-failover__row--cname > :nth-child(4) { grid-column: 3; grid-row: 1; }
+}
+
+/* A form that is only a button in the header bar (Update now): the button stands in the row of the other icons. */
+.md-inline-form { display: contents; }
+
+/* The end of a card head: a status and a link at the right. */
+.md-card-end { margin-left: auto; display: inline-flex; align-items: center; gap: var(--mat-space-2); }
+
+/* "Live": the dot of the pill breathes while the live feed is connected. */
+.md-live::before { animation: md-breathe 2s ease-in-out infinite; }
+@keyframes md-breathe { 50% { opacity: .35; } }
+
+/* A log entry that just came in through the live feed. */
+.mat-table tr.md-row-new > td { animation: md-arrive 2.4s ease-out; }
+@keyframes md-arrive { from { background: var(--mat-accent-soft, var(--mat-surface-2)); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .md-live::before, .mat-table tr.md-row-new > td { animation: none; }
+}
+
+/* Dashboard: the records that fail, listed in the alert at the top. */
+.md-problems { margin: var(--mat-space-2) 0 0; padding-left: 1.1rem; display: grid; gap: var(--mat-space-1); }
+
+/* Dashboard: the public addresses, large enough to read across the room, with their copy button. */
+.md-addresses dd { display: flex; align-items: center; gap: var(--mat-space-2); }
+.md-address { font-size: var(--mat-fs-xl, 1.25rem); font-weight: 600; overflow-wrap: anywhere; }
+.md-dashboard { align-items: start; }
+.md-dashboard .mat-timeline { margin: 0; }
+
+/* System, Region block: the countries as tags under their field. */
+.md-countries { display: flex; flex-wrap: wrap; gap: var(--mat-space-1); }
+.md-change-detail { display: block; }
+
+/* the public addresses: the name of each in a narrow column, the address and its copy button on one line */
+.md-addresses { grid-template-columns: max-content minmax(0, 1fr); }
+.md-addresses dd { flex-wrap: nowrap; }
+.md-address { min-width: 0; }
+
+/* Dashboard lists: a hostname is read in full (it wraps instead of ending in "..."); on a phone the state and the time stand above each other. */
+.md-list .mat-item__title, .md-list .mat-item__text { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .md-list .mat-item__end { flex-direction: column; align-items: flex-end; gap: var(--mat-space-1); }
 }

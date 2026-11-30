@@ -3,10 +3,13 @@
 @{
     ViewData["Title"] = "System";
     ViewData["Crumbs"] = Crumbs.Of(("System", null));
-    var lvl = Model.CurrentLevel;
+    var g = Model.General;
+    var lvl = g.MinLogLevel;
     var n = Model.Notifications;
     var m = Model.Mail;
     var fixedMail = Model.MailFixed;
+    var region = Model.Region;
+    var db = Model.Database;
     var keep = "Leave empty to keep the current one";
     string Selected(string tab) => Model.Tab == tab ? "true" : "false";
     string? TabIndex(string tab) => Model.Tab == tab ? null : "-1";
@@ -23,9 +26,43 @@
     <div class="mat-tabpanel" role="tabpanel" id="panel-general" aria-labelledby="tab-general" hidden="@(Model.Tab != "general")">
         <form method="post" class="mat-form" novalidate>
             <div class="mat-card">
-                <div class="mat-card__head"><icon name="settings" /><h2 class="mat-card__title">Settings</h2></div>
+                <div class="mat-card__head"><icon name="settings" /><h2 class="mat-card__title">General</h2></div>
                 <div class="mat-card__body mat-stack">
                     <div class="mat-form__grid">
+                        <mat-field label="Time zone" for-id="TimeZone" full="true">
+                            <select id="TimeZone" name="TimeZone" class="mat-select">
+                                <option value="" selected="@(string.IsNullOrEmpty(g.TimeZone))">UTC</option>
+                                @foreach (var z in Model.Zones)
+                                {
+                                    <option value="@z.Id" selected="@(z.Id == g.TimeZone)">@z.Id</option>
+                                }
+                            </select>
+                        </mat-field>
+                    </div>
+
+                    <label class="mat-check">
+                        <input type="checkbox" id="AnonymousDashboard" name="AnonymousDashboard" value="true" checked="@g.AnonymousDashboard" />
+                        <span class="mat-check__text">Public dashboard (read-only, no sign-in)</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="mat-btn-row">
+                <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
+            </div>
+        </form>
+    </div>
+
+    <div class="mat-tabpanel" role="tabpanel" id="panel-log" aria-labelledby="tab-log" hidden="@(Model.Tab != "log")">
+        <form method="post" asp-page-handler="Log" class="mat-form" novalidate>
+            <div class="mat-card">
+                <div class="mat-card__head"><icon name="file-text" /><h2 class="mat-card__title">Log</h2></div>
+                <div class="mat-card__body mat-stack">
+                    <label class="mat-check">
+                        <input type="checkbox" id="LogEnabled" name="LogEnabled" value="true" checked="@g.LogEnabled" />
+                        <span class="mat-check__text">Write the log</span>
+                    </label>
+                    <div class="mat-form__grid" data-show-if="#LogEnabled" data-show-value="true" hidden="@(!g.LogEnabled)">
                         <mat-field label="Log level (minimum)" for-id="MinLogLevel">
                             <select id="MinLogLevel" name="MinLogLevel" class="mat-select">
                                 <option value="Debug" selected="@(lvl == Matddns.Services.LogLevel.Debug)">Debug</option>
@@ -37,35 +74,129 @@
                         </mat-field>
 
                         <mat-field label="Keep the log for (days)" for-id="LogRetentionDays">
-                            <input type="number" id="LogRetentionDays" name="LogRetentionDays" value="@Model.RetentionDays" min="0" max="3650" class="mat-input mat-mono" inputmode="numeric" data-msg-range="Please enter a number of days from 0 to 3650." />
-                        </mat-field>
-
-                        <mat-field label="Time zone" for-id="TimeZone" full="true">
-                            <select id="TimeZone" name="TimeZone" class="mat-select">
-                                <option value="" selected="@(string.IsNullOrEmpty(Model.CurrentTimeZone))">UTC</option>
-                                @foreach (var z in Model.Zones)
-                                {
-                                    <option value="@z.Id" selected="@(z.Id == Model.CurrentTimeZone)">@z.Id</option>
-                                }
-                            </select>
+                            <input type="number" id="LogRetentionDays" name="LogRetentionDays" value="@g.LogRetentionDays" min="0" max="3650" class="mat-input mat-mono" inputmode="numeric" data-msg-range="Please enter a number of days from 0 to 3650." />
                         </mat-field>
                     </div>
-
                     <label class="mat-check">
-                        <input type="checkbox" id="AnonymousDashboard" name="AnonymousDashboard" value="true" checked="@Model.AnonymousDashboard" />
-                        <span class="mat-check__text">Public dashboard (read-only, no sign-in)</span>
+                        <input type="checkbox" id="LiveLogEnabled" name="LiveLogEnabled" value="true" checked="@g.LiveLogEnabled" />
+                        <span class="mat-check__text">Live log and live dashboard</span>
+                    </label>
+                    <label class="mat-check">
+                        <input type="checkbox" id="HistoryEnabled" name="HistoryEnabled" value="true" checked="@g.HistoryEnabled" />
+                        <span class="mat-check__text">Keep the history of IP changes</span>
                     </label>
 
-                    <dl class="mat-kv"><dt>Log file</dt><dd class="mat-mono">/data/log.txt, @(string.Format("{0:N0}", Model.LogFileBytes / 1024)) KB</dd></dl>
+                    <dl class="mat-kv">
+                        <dt>Log file</dt><dd class="mat-mono">/data/log.txt, @(string.Format("{0:N0}", Model.LogFileBytes / 1024)) KB</dd>
+                        <dt>History</dt><dd class="mat-mono">/data/history.jsonl, @Model.HistoryCount @(Model.HistoryCount == 1 ? "change" : "changes")</dd>
+                    </dl>
                 </div>
             </div>
 
             <div class="mat-btn-row">
                 <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
                 <span class="mat-btn-row__spacer"></span>
-                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Clear" data-confirm="Clear the entire log now? This cannot be undone." data-confirm-ok="Clear log"><icon name="trash" /><span>Clear log</span></button>
+                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="ClearHistory" formnovalidate data-confirm="Delete the whole history of IP changes now? This cannot be undone." data-confirm-ok="Clear history"><icon name="trash" /><span>Clear history</span></button>
+                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Clear" formnovalidate data-confirm="Clear the entire log now? This cannot be undone." data-confirm-ok="Clear log"><icon name="trash" /><span>Clear log</span></button>
             </div>
         </form>
+    </div>
+
+    <div class="mat-tabpanel" role="tabpanel" id="panel-region" aria-labelledby="tab-region" hidden="@(Model.Tab != "region")">
+        <div class="mat-stack">
+            @if (region.Enabled && !db.Available)
+            {
+                <div class="mat-alert mat-alert--danger" role="alert">
+                    <icon name="shield" />
+                    <div class="mat-alert__body">
+                        <span class="mat-alert__title">No country database: every guarded request from a public address is refused.</span>
+                        @if (db.Error != null) { <p>@db.Error</p> }
+                    </div>
+                </div>
+            }
+
+            <form method="post" asp-page-handler="Region" class="mat-form" novalidate>
+                <div class="mat-card">
+                    <div class="mat-card__head"><icon name="shield" /><h2 class="mat-card__title">Region block</h2></div>
+                    <div class="mat-card__body mat-stack">
+                        <label class="mat-check">
+                            <input type="checkbox" id="RegionEnabled" name="Enabled" value="true" checked="@region.Enabled" />
+                            <span class="mat-check__text">Block by country</span>
+                        </label>
+
+                        <div class="mat-stack" data-show-if="#RegionEnabled" data-show-value="true" hidden="@(!region.Enabled)">
+                            <fieldset class="mat-field mat-fieldset">
+                                <legend class="mat-label">Mode</legend>
+                                <div class="mat-options">
+                                    <label class="mat-option"><input type="radio" name="Mode" value="Allow" checked="@(region.Mode == RegionMode.Allow)" /><span>Allow only these countries</span></label>
+                                    <label class="mat-option"><input type="radio" name="Mode" value="Block" checked="@(region.Mode == RegionMode.Block)" /><span>Block these countries</span></label>
+                                </div>
+                            </fieldset>
+
+                            <mat-field label="Countries" for-id="Countries">
+                                <input type="text" id="Countries" name="Countries" value="@string.Join(", ", region.Countries)" class="mat-input mat-mono" placeholder="DE, AT, CH" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+                            </mat-field>
+
+                            <fieldset class="mat-field mat-fieldset">
+                                <legend class="mat-label">Guard</legend>
+                                <div class="mat-stack mat-stack--sm">
+                                    <label class="mat-check"><input type="checkbox" name="Updates" value="true" checked="@region.Updates" /><span class="mat-check__text">DynDNS updates and peers <span class="mat-muted mat-mono">/nic/update, /api/update, /api/source</span></span></label>
+                                    <label class="mat-check"><input type="checkbox" name="Pages" value="true" checked="@region.Pages" /><span class="mat-check__text">Pages and sign-in</span></label>
+                                    <label class="mat-check"><input type="checkbox" name="Apis" value="true" checked="@region.Apis" /><span class="mat-check__text">APIs <span class="mat-muted mat-mono">/api, /api/v1, /healthz</span></span></label>
+                                </div>
+                            </fieldset>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mat-btn-row">
+                    <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
+                    @if (region.Enabled && !db.External)
+                    {
+                        <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Download" formnovalidate><icon name="download" /><span>Download the database now</span></button>
+                    }
+                </div>
+            </form>
+
+            <div class="mat-card">
+                <div class="mat-card__head"><icon name="database" /><h2 class="mat-card__title">Country database</h2></div>
+                <div class="mat-card__body">
+                    <dl class="mat-kv">
+                        <dt>Database</dt>
+                        <dd>@(db.External ? "Own file (MATDDNS_GEOIP_DB)" : "DB-IP IP to Country Lite") · <a href="https://db-ip.com" rel="noopener noreferrer" target="_blank">IP Geolocation by DB-IP</a></dd>
+                        <dt>File</dt><dd class="mat-mono">@db.Path</dd>
+                        <dt>State</dt>
+                        <dd>
+                            @if (!region.Enabled) { <span class="mat-pill">Not in use</span> }
+                            else if (db.Available) { <span class="mat-pill mat-pill--ok">Loaded</span> <span class="mat-muted">@db.Type, built @(db.Built?.ToString("yyyy-MM-dd") ?? "–")</span> }
+                            else { <span class="mat-pill mat-pill--error">Missing</span> }
+                        </dd>
+                        <dt>Your address</dt>
+                        <dd>
+                            <span class="mat-mono">@(Model.Caller.Address ?? "–")</span>
+                            @if (Model.Caller.Verdict is { } verdict)
+                            {
+                                <span class="@Ui.Pill(verdict.Allowed ? "ok" : "err")">@(verdict.Allowed ? "Allowed" : "Blocked")</span>
+                                <span class="mat-muted">@(verdict.Country ?? verdict.Reason)</span>
+                            }
+                        </dd>
+                        <dt>Refused since the start</dt>
+                        <dd>
+                            <span class="mat-mono">@Model.Blocked.Total</span>
+                            @if (Model.Blocked.Top.Count > 0)
+                            {
+                                <span class="md-countries">
+                                    @foreach (var (country, count) in Model.Blocked.Top)
+                                    {
+                                        <span class="mat-tag">@(country == "??" ? "unknown" : country) @count</span>
+                                    }
+                                </span>
+                            }
+                        </dd>
+                    </dl>
+                </div>
+            </div>
+        </div>
     </div>
 
     <div class="mat-tabpanel" role="tabpanel" id="panel-notifications" aria-labelledby="tab-notifications" hidden="@(Model.Tab != "notifications")">
@@ -170,6 +301,10 @@
                 </div>
             </form>
         </div>
+    </div>
+
+    <div class="mat-tabpanel" role="tabpanel" id="panel-connections" aria-labelledby="tab-connections" hidden="@(Model.Tab != "connections")">
+        <mat-connections />
     </div>
 
     <div class="mat-tabpanel" role="tabpanel" id="panel-api" aria-labelledby="tab-api" hidden="@(Model.Tab != "api")">

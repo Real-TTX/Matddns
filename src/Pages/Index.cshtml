@@ -3,175 +3,303 @@
 @{
     ViewData["Title"] = "Dashboard";
     ViewData["Reconnect"] = "reload";   // read-only page: show fresh data again once the server is back
-    ViewData["AutoRefresh"] = 30000;
+    ViewData["AutoRefresh"] = 30000;    // without the live feed (signed out, or the live log is off)
+    ViewData["Live"] = "state";         // with it: read again as soon as something changed
     ViewData["Refresh"] = true;
     var s = Model.Snapshot;
-    var zone = Tz.Label();
+    var o = Model.Overview;
+    var signedIn = Model.SignedIn;
+    var problems = Model.Problems;
+    var inSync = s.RuleList.Count(r => r.Enabled && r.Ok);
+    var enabled = s.RuleList.Count(r => r.Enabled);
+
+    string Tile(string state) => state switch { "ok" => "mat-item__tile mat-item__tile--ok", "err" => "mat-item__tile mat-item__tile--error", "warn" => "mat-item__tile mat-item__tile--warn", _ => "mat-item__tile" };
+    string TileIcon(string state) => state switch { "ok" => "check-circle", "err" => "x-circle", "warn" => "clock", _ => "circle" };
+
+    // One record: its state, name and type, the value and the source it comes from (or why it fails), and when it last changed.
+    void RecordRow(RuleStatus r)
+    {
+        var state = IndexModel.StateOf(r);
+        var activeIndex = r.Sources.FindIndex(x => x.Active);
+        var active = activeIndex >= 0 ? r.Sources[activeIndex] : null;
+        <span class="mat-item__lead"><span class="@Tile(state)">@Ui.Icon(TileIcon(state))</span></span>
+        <span class="mat-item__body">
+            <span class="mat-item__title"><span class="mat-sr-only">@IndexModel.StateText(r): </span><span class="mat-mono">@r.Target</span> <span class="mat-tag">@r.Type</span></span>
+            <span class="mat-item__text">
+                @if (r.Issue)
+                {
+                    @IndexModel.Reason(r)
+                }
+                else
+                {
+                    <span class="mat-mono">@(r.LastValue ?? "–")</span>
+                    if (active != null) { <span> · @active.Name</span> }
+                }
+            </span>
+        </span>
+        <span class="mat-item__end">
+            @if (activeIndex > 0 && r.Enabled)
+            {
+                <span class="mat-pill mat-pill--warn">Failover</span>
+            }
+            else
+            {
+                <span class="@Ui.Pill(state)">@IndexModel.StateText(r)</span>
+            }
+            @if (r.LastChange != null) { <span class="mat-item__note">@Tz.Ago(r.LastChange)</span> }
+        </span>
+    }
+
+    // One source entry: its state, name and kind, its addresses (or its error), and when it was last asked.
+    void SourceRow(SourceStatus src, EntryStatus? e)
+    {
+        var kind = Enum.TryParse<SourceKind>(src.Kind, out var sk) ? Labels.Source(sk) : src.Kind;
+        var noIp = e == null || (string.IsNullOrEmpty(e.Ip) && string.IsNullOrEmpty(e.Ipv6));
+        var st = e?.Error != null ? "err" : noIp ? "warn" : "ok";
+        var name = e != null && src.Entries.Count > 1 && !string.IsNullOrEmpty(e.Label) ? $"{src.Name} · {e.Label}" : src.Name;
+        <span class="mat-item__lead"><span class="@Tile(st)">@Ui.Icon(TileIcon(st))</span></span>
+        <span class="mat-item__body">
+            <span class="mat-item__title"><span class="mat-sr-only">@Labels.StateText(st): </span>@name <span class="mat-muted">@kind</span></span>
+            <span class="mat-item__text">
+                @if (e?.Error != null) { @e.Error }
+                else if (noIp) { <span>No address yet</span> }
+                else { <span class="mat-mono">@string.Join(" · ", new[] { e!.Ip, e.Ipv6 }.Where(x => !string.IsNullOrEmpty(x)))</span> }
+            </span>
+        </span>
+        <span class="mat-item__end">
+            <span class="@Ui.Pill(st)">@Labels.StateText(st)</span>
+            <span class="mat-item__note">@Tz.Ago(e?.LastChecked)</span>
+        </span>
+    }
 }
 
-<div class="mat-grid mat-grid--4">
-    <div class="mat-card"><div class="mat-card__body mat-stat">
-        <span class="mat-stat__label">Source IPs OK</span>
+@section TopbarActions {
+    @if (signedIn)
+    {
+        <form method="post" asp-page-handler="RunNow" class="md-inline-form">
+            <button type="submit" class="mat-btn mat-btn--primary mat-btn--icon" data-tip="Update now" aria-label="Update now"><icon name="play" /></button>
+        </form>
+    }
+}
+
+@if (Model.NeedsSetup)
+{
+    var steps = new[]
+    {
+        (Done: Model.Setup.Sources > 0, Icon: "network", Title: "Add a source", Text: "Where the address comes from", Href: "/Sources/Edit", Button: "New source"),
+        (Done: Model.Setup.Domains > 0, Icon: "globe", Title: "Add a domain group", Text: "The provider and its records", Href: "/Domains/Edit", Button: "New domain group"),
+        (Done: Model.Setup.Rules > 0, Icon: "route", Title: "Add a rule", Text: "Which record follows which sources", Href: "/Rules/Edit", Button: "New rule"),
+    };
+    var next = Array.FindIndex(steps, x => !x.Done);
+    <section class="mat-card" aria-labelledby="setup-title">
+        <div class="mat-card__head"><icon name="rocket" /><h2 class="mat-card__title" id="setup-title">Get started</h2></div>
+        <ul class="mat-itemlist mat-itemlist--inset" aria-label="Set-up">
+            @for (var i = 0; i < steps.Length; i++)
+            {
+                var step = steps[i];
+                <li class="mat-item">
+                    <div class="mat-item__main">
+                        <span class="mat-item__lead"><span class="@(step.Done ? "mat-item__tile mat-item__tile--ok" : "mat-item__tile")"><icon name="@(step.Done ? "check" : step.Icon)" /></span></span>
+                        <span class="mat-item__body">
+                            <span class="mat-item__title">@(i + 1). @step.Title@if (step.Done) { <span class="mat-sr-only"> (done)</span> }</span>
+                            <span class="mat-item__text">@step.Text</span>
+                        </span>
+                    </div>
+                    @if (signedIn && !step.Done)
+                    {
+                        <div class="mat-item__aside"><a class="mat-btn @(i == next ? "mat-btn--primary" : "mat-btn--secondary") mat-btn--sm" href="@step.Href"><icon name="plus" /><span>@step.Button</span></a></div>
+                    }
+                </li>
+            }
+        </ul>
+    </section>
+}
+
+@if (problems.Count > 0)
+{
+    <div class="mat-alert mat-alert--danger" role="alert">
+        <icon name="x-circle" />
+        <div class="mat-alert__body">
+            <span class="mat-alert__title">@(problems.Count == 1 ? "1 record cannot be updated" : $"{problems.Count} records cannot be updated")</span>
+            <ul class="md-problems">
+                @foreach (var p in problems.Take(5))
+                {
+                    <li>
+                        @if (signedIn) { <a class="mat-mono" href="/Rules/Edit?id=@p.Id">@p.Target</a> } else { <span class="mat-mono">@p.Target</span> }
+                        <span class="mat-tag">@p.Type</span> @IndexModel.Reason(p)
+                    </li>
+                }
+            </ul>
+        </div>
+    </div>
+}
+
+<div class="mat-stats" aria-label="Key figures">
+    @{
+        var recordTone = enabled == 0 ? "" : inSync == enabled ? "mat-stat--success" : s.Rules.Issues > 0 ? "mat-stat--danger" : "mat-stat--warning";
+        var sourceTone = s.Sources.Entries == 0 ? "" : s.Sources.Errors > 0 ? "mat-stat--danger" : "mat-stat--success";
+    }
+    <a class="mat-stat @recordTone" href="/Rules">
+        <icon name="route" class="mat-stat__icon" />
+        <span class="mat-stat__label">Records in sync</span>
+        <span class="mat-stat__value">@inSync / @enabled</span>
+        <span class="mat-stat__delta">@(s.Rules.Issues > 0 ? $"{s.Rules.Issues} with a problem" : s.Rules.Disabled > 0 ? $"{s.Rules.Disabled} disabled" : "none failing")</span>
+    </a>
+    <a class="mat-stat @sourceTone" href="/Sources">
+        <icon name="network" class="mat-stat__icon" />
+        <span class="mat-stat__label">Sources OK</span>
         <span class="mat-stat__value">@s.Sources.Ok / @s.Sources.Entries</span>
-        @if (s.Sources.Errors == 0)
-        {
-            <span class="mat-stat__delta">No source has an error</span>
-        }
-        else
-        {
-            <span class="mat-stat__delta mat-stat__delta--down"><icon name="alert" /><span>@s.Sources.Errors with an error</span></span>
-        }
-    </div></div>
-    <div class="mat-card"><div class="mat-card__body mat-stat">
-        <span class="mat-stat__label">Rules OK</span>
-        <span class="mat-stat__value">@s.Rules.Ok / @s.Rules.Total</span>
-        @if (s.Rules.Issues == 0)
-        {
-            <span class="mat-stat__delta">No rule has a problem</span>
-        }
-        else
-        {
-            <span class="mat-stat__delta mat-stat__delta--down"><icon name="alert" /><span>@s.Rules.Issues with a problem</span></span>
-        }
-    </div></div>
-    <div class="mat-card"><div class="mat-card__body mat-stat">
+        <span class="mat-stat__delta">@(s.Sources.Errors > 0 ? $"{s.Sources.Errors} failing" : "none failing")</span>
+    </a>
+    <div class="mat-stat mat-stat--info">
+        <icon name="activity" class="mat-stat__icon" />
         <span class="mat-stat__label">IP changes (24 h)</span>
         <span class="mat-stat__value">@s.IpChanges.Last24h</span>
-        <span class="mat-stat__delta">@s.IpChanges.Last7d in the last 7 days</span>
-    </div></div>
-    <div class="mat-card"><div class="mat-card__body mat-stat">
-        <span class="mat-stat__label">Errors (24 h)</span>
-        <span class="mat-stat__value">@s.ErrorsLast24h</span>
-        @if (s.ErrorsLast24h == 0)
+        <span class="mat-stat__delta">@s.IpChanges.Last7d in 7 days</span>
+    </div>
+    @if (Model.LogEnabled)
+    {
+        <a class="mat-stat @(s.ErrorsLast24h > 0 ? "mat-stat--danger" : "")" href="/Log?level=Error">
+            <icon name="alert" class="mat-stat__icon" />
+            <span class="mat-stat__label">Errors (24 h)</span>
+            <span class="mat-stat__value">@s.ErrorsLast24h</span>
+            <span class="mat-stat__delta">@(s.ErrorsLast24h > 0 ? "Show them in the log" : "none in the log")</span>
+        </a>
+    }
+</div>
+
+<div class="mat-cols md-dashboard">
+    <section class="mat-col-12 mat-col-lg-7 mat-card mat-card--flush" aria-labelledby="records-title">
+        <div class="mat-card__head">
+            <icon name="route" />
+            <h2 class="mat-card__title" id="records-title">Records</h2>
+            <span class="md-card-end">
+                <span class="mat-pill mat-pill--ok md-live" data-live-state hidden>Live</span>
+                @if (signedIn) { <a class="mat-btn mat-btn--ghost mat-btn--sm" href="/Rules">Manage</a> }
+            </span>
+        </div>
+        @if (s.RuleList.Count == 0)
         {
-            <span class="mat-stat__delta">None in the log</span>
+            <div class="mat-empty">
+                <span class="mat-empty__icon"><icon name="route" /></span>
+                <div class="mat-empty__title">No records yet</div>
+            </div>
         }
         else
         {
-            <span class="mat-stat__delta mat-stat__delta--down"><icon name="alert" /><a href="/Log?level=Error">See the log</a></span>
+            <ul class="mat-itemlist md-list" aria-label="Records">
+                @foreach (var r in s.RuleList.OrderBy(r => r.Enabled ? (r.Issue ? 0 : r.Ok ? 2 : 1) : 3).ThenBy(r => r.Target, StringComparer.OrdinalIgnoreCase))
+                {
+                    <li class="mat-item">
+                        @if (signedIn)
+                        {
+                            <a class="mat-item__main" href="/Rules/Edit?id=@r.Id">@{ RecordRow(r); }</a>
+                        }
+                        else
+                        {
+                            <div class="mat-item__main">@{ RecordRow(r); }</div>
+                        }
+                    </li>
+                }
+            </ul>
         }
-    </div></div>
+    </section>
+
+    <div class="mat-col-12 mat-col-lg-5 mat-stack">
+        <section class="mat-card" aria-labelledby="addresses-title">
+            <div class="mat-card__head"><icon name="globe" /><h2 class="mat-card__title" id="addresses-title">Public addresses</h2></div>
+            <div class="mat-card__body">
+                <dl class="mat-kv md-addresses">
+                    <dt>IPv4</dt>
+                    <dd>
+                        @if (o.Ipv4 != null)
+                        {
+                            <span class="mat-mono md-address" id="addr-v4">@o.Ipv4</span>
+                            <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-copy="#addr-v4" data-tip="Copy" aria-label="Copy the IPv4 address"><icon name="copy" /></button>
+                        }
+                        else { <span class="mat-muted">–</span> }
+                    </dd>
+                    <dt>IPv6</dt>
+                    <dd>
+                        @if (o.Ipv6 != null)
+                        {
+                            <span class="mat-mono md-address" id="addr-v6">@o.Ipv6</span>
+                            <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-copy="#addr-v6" data-tip="Copy" aria-label="Copy the IPv6 address"><icon name="copy" /></button>
+                        }
+                        else { <span class="mat-muted">–</span> }
+                    </dd>
+                    <dt>Active source</dt>
+                    <dd>@(o.ActiveSource ?? "–")@if (o.Failovers > 0) { <span class="mat-pill mat-pill--warn">@o.Failovers in failover</span> }</dd>
+                    <dt>Last update</dt>
+                    <dd>@Tz.Ago(o.LastUpdate)</dd>
+                </dl>
+            </div>
+        </section>
+
+        <section class="mat-card" aria-labelledby="changes-title">
+            <div class="mat-card__head"><icon name="activity" /><h2 class="mat-card__title" id="changes-title">Recent IP changes</h2></div>
+            <div class="mat-card__body">
+                @if (!Model.HistoryEnabled && Model.Changes.Count == 0)
+                {
+                    <div class="mat-empty">
+                        <div class="mat-empty__title">The history is off</div>
+                        @if (signedIn) { <a class="mat-btn mat-btn--secondary mat-btn--sm" href="/System?tab=log">Log settings</a> }
+                    </div>
+                }
+                else if (Model.Changes.Count == 0)
+                {
+                    <div class="mat-empty"><div class="mat-empty__title">No IP changes yet</div></div>
+                }
+                else
+                {
+                    <ol class="mat-timeline">
+                        @foreach (var c in Model.Changes)
+                        {
+                            <li class="mat-timeline__ok">
+                                <span class="mat-timeline__time">@Tz.Ago(c.Time)</span>
+                                <strong>@c.Record</strong> <span class="mat-tag">@c.Type</span> <span class="mat-mono">@c.Value</span>
+                                <span class="mat-muted md-change-detail">@(c.Previous != null ? $"was {c.Previous}" : "first value")@(c.Source != null ? $" · {c.Source}" : "")</span>
+                            </li>
+                        }
+                    </ol>
+                }
+            </div>
+        </section>
+    </div>
 </div>
 
-<section class="mat-section">
-    <div class="mat-section__head"><div class="mat-row mat-row--between"><h2>Sources</h2><a class="mat-btn mat-btn--ghost mat-btn--sm" href="/Sources">Manage</a></div></div>
-    <div class="mat-table-wrap">
-        <table class="mat-table">
-            <caption class="mat-sr-only">Sources and their current addresses</caption>
-            <thead><tr><th scope="col">Source</th><th scope="col">IPv4</th><th scope="col" class="mat-hide-sm">IPv6</th><th scope="col" class="mat-hide-sm">Last check (@zone)</th><th scope="col">Status</th></tr></thead>
-            <tbody>
+<section class="mat-card mat-card--flush" aria-labelledby="sources-title">
+    <div class="mat-card__head">
+        <icon name="network" />
+        <h2 class="mat-card__title" id="sources-title">Sources</h2>
+        @if (signedIn) { <span class="md-card-end"><a class="mat-btn mat-btn--ghost mat-btn--sm" href="/Sources">Manage</a></span> }
+    </div>
+    @if (s.SourceList.Count == 0)
+    {
+        <div class="mat-empty">
+            <span class="mat-empty__icon"><icon name="network" /></span>
+            <div class="mat-empty__title">No sources yet</div>
+        </div>
+    }
+    else
+    {
+        <ul class="mat-itemlist md-list" aria-label="Sources">
             @foreach (var src in s.SourceList)
             {
-                var kindLabel = Enum.TryParse<SourceKind>(src.Kind, out var sk) ? Labels.Source(sk) : src.Kind;
-                var entries = src.Entries;
-                var multi = entries.Count > 1;
-                var first = entries.FirstOrDefault();
-                <tr class="md-parent @(multi ? "has-children" : "")">
-                    <td data-label="Source"><div class="mat-table__name"><span>@src.Name <small class="mat-muted">@kindLabel</small></span></div></td>
-                    @if (multi || first == null)
-                    {
-                        <td data-label="IPv4"></td>
-                        <td data-label="IPv6" class="mat-hide-sm"></td>
-                        <td data-label="Last check" class="mat-hide-sm"></td>
-                        <td data-label="Status"></td>
-                    }
-                    else
-                    {
-                        var noIp = string.IsNullOrEmpty(first.Ip) && string.IsNullOrEmpty(first.Ipv6);
-                        var st = first.Error != null ? "err" : (noIp ? "warn" : "ok");
-                        <td data-label="IPv4" class="mat-mono">@(first.Ip ?? "–")</td>
-                        <td data-label="IPv6" class="mat-hide-sm mat-mono">@(first.Ipv6 ?? "–")</td>
-                        <td data-label="Last check" class="mat-hide-sm mat-muted mat-nowrap">@Tz.Format(first.LastChecked)</td>
-                        <td data-label="Status"><span class="@Ui.Pill(st)" title="@(first.Error ?? "")">@(first.Error != null ? "Error" : (noIp ? "Pending" : "OK"))</span></td>
-                    }
-                </tr>
-                @if (multi)
+                foreach (var e in src.Entries.Count == 0 ? new List<EntryStatus?> { null } : src.Entries.Cast<EntryStatus?>().ToList())
                 {
-                    for (var i = 0; i < entries.Count; i++)
-                    {
-                        var e = entries[i];
-                        var noIp = string.IsNullOrEmpty(e.Ip) && string.IsNullOrEmpty(e.Ipv6);
-                        var st = e.Error != null ? "err" : (noIp ? "warn" : "ok");
-                        <tr class="md-child @(i == entries.Count - 1 ? "is-last" : "")">
-                            <td data-label="Entry"><span class="md-child__name">@e.Label</span></td>
-                            <td data-label="IPv4" class="mat-mono">@(e.Ip ?? "–")</td>
-                            <td data-label="IPv6" class="mat-hide-sm mat-mono">@(e.Ipv6 ?? "–")</td>
-                            <td data-label="Last check" class="mat-hide-sm mat-nowrap">@Tz.Format(e.LastChecked)</td>
-                            <td data-label="Status"><span class="@Ui.Pill(st)" title="@(e.Error ?? "")">@(e.Error != null ? "Error" : (noIp ? "Pending" : "OK"))</span></td>
-                        </tr>
-                    }
+                    <li class="mat-item">
+                        @if (signedIn)
+                        {
+                            <a class="mat-item__main" href="/Sources/Edit?id=@src.Id">@{ SourceRow(src, e); }</a>
+                        }
+                        else
+                        {
+                            <div class="mat-item__main">@{ SourceRow(src, e); }</div>
+                        }
+                    </li>
                 }
             }
-            @if (s.SourceList.Count == 0)
-            {
-                <tr><td colspan="5" class="mat-muted">No sources configured. <a href="/Sources/Edit">Add one</a>.</td></tr>
-            }
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="mat-section">
-    <div class="mat-section__head"><div class="mat-row mat-row--between"><h2>Rules</h2><a class="mat-btn mat-btn--ghost mat-btn--sm" href="/Rules">Manage</a></div></div>
-    <div class="mat-table-wrap">
-        <table class="mat-table">
-            <caption class="mat-sr-only">Rules, the value they last set and their sources in failover order</caption>
-            <thead><tr><th scope="col">Target</th><th scope="col" class="mat-hide-sm">Group</th><th scope="col">Last set</th><th scope="col" class="mat-hide-sm">When (@zone)</th><th scope="col">Status</th></tr></thead>
-            <tbody>
-            @foreach (var r in s.RuleList)
-            {
-                var st = !r.Enabled ? "none" : (r.Issue ? "err" : (r.Ok ? "ok" : "warn"));
-                var hasSrc = r.Sources.Count > 0;
-                <tr class="md-parent @(hasSrc ? "has-children" : "")">
-                    <td data-label="Target"><div class="mat-table__name"><span class="mat-tag">@r.Type</span><span class="mat-mono">@r.Target</span></div></td>
-                    <td data-label="Group" class="mat-hide-sm mat-muted">@(r.Group ?? "–")</td>
-                    <td data-label="Last set" class="mat-mono">@(r.LastValue ?? "–")</td>
-                    <td data-label="When" class="mat-hide-sm mat-muted mat-nowrap">@Tz.Format(r.LastChange, "yyyy-MM-dd HH:mm")</td>
-                    <td data-label="Status"><span class="@Ui.Pill(st)">@(!r.Enabled ? "Disabled" : (r.Issue ? "Problem" : (r.Ok ? "OK" : "Pending")))</span></td>
-                </tr>
-                @for (var i = 0; i < r.Sources.Count; i++)
-                {
-                    var src = r.Sources[i];
-                    var sip = src.AddressFor(r.Type);
-                    var sstate = src.Missing ? "err" : (src.Active ? "ok" : (string.IsNullOrEmpty(sip) ? "warn" : "none"));
-                    <tr class="md-child @(i == r.Sources.Count - 1 ? "is-last" : "")">
-                        <td data-label="Source"><span class="md-child__name">#@(i + 1) @src.Name</span></td>
-                        <td data-label="Group" class="mat-hide-sm"></td>
-                        <td data-label="Address" class="mat-mono">@(sip ?? "–")</td>
-                        <td data-label="When" class="mat-hide-sm"></td>
-                        <td data-label="Status"><span class="@Ui.Pill(sstate)">@(src.Missing ? "Missing" : (src.Active ? "Active" : (string.IsNullOrEmpty(sip) ? "No IP" : "Standby")))</span></td>
-                    </tr>
-                }
-            }
-            @if (s.RuleList.Count == 0)
-            {
-                <tr><td colspan="5" class="mat-muted">No rules configured. <a href="/Rules/Edit">Add one</a>.</td></tr>
-            }
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="mat-section">
-    <div class="mat-section__head"><div class="mat-row mat-row--between"><h2>Recent IP changes</h2><a class="mat-btn mat-btn--ghost mat-btn--sm" href="/Log?level=Update">Full log</a></div></div>
-    <div class="mat-table-wrap">
-        <table class="mat-table">
-            <caption class="mat-sr-only">The latest changes of an address</caption>
-            <thead><tr><th scope="col">Time (@zone)</th><th scope="col">Target</th><th scope="col" class="mat-hide-sm">Detail</th></tr></thead>
-            <tbody>
-            @foreach (var c in s.IpChanges.Recent)
-            {
-                <tr>
-                    <td data-label="Time" class="mat-mono mat-nowrap">@Tz.Format(c.Time)</td>
-                    <td data-label="Target" class="mat-mono">@c.Target</td>
-                    <td data-label="Detail" class="mat-hide-sm mat-muted">@c.Detail</td>
-                </tr>
-            }
-            @if (s.IpChanges.Recent.Count == 0)
-            {
-                <tr><td colspan="3" class="mat-muted">No IP changes recorded yet.</td></tr>
-            }
-            </tbody>
-        </table>
-    </div>
+        </ul>
+    }
 </section>

@@ -46,7 +46,7 @@
                         var dsrc = Model.AllSources.FirstOrDefault(s => s.Id == r.DynamicSourceId);
                         var dzone = Model.AllDomains.FirstOrDefault(d => d.Id == r.DomainGroupId);
                         <tr class="md-parent">
-                            <td data-label="Record"><div class="mat-table__name"><a class="mat-mono" href="/Rules/Dynamic?id=@r.Id">@Model.RecordText(r)</a></div></td>
+                            <td data-label="Record" class="mat-table__primary"><div class="mat-table__name"><a class="mat-mono" href="/Rules/Dynamic?id=@r.Id">@Model.RecordText(r)</a></div></td>
                             <td data-label="Source" class="mat-hide-sm mat-muted">@(dsrc?.Name ?? "?") <span class="mat-tag">dynamic</span></td>
                             <td data-label="Writes to" class="mat-muted">@(dzone?.Name ?? "?")</td>
                             <td data-label="Status"><span class="@Ui.Pill(state)">@statusText</span></td>
@@ -72,7 +72,7 @@
                         ? Model.SourceLabel(r.LastUsedSourceId)
                         : (sourceIds.Count > 0 ? Model.SourceLabel(sourceIds[0]) : null);
                     <tr class="md-parent @(sourceIds.Count > 0 ? "has-children" : "")">
-                        <td data-label="Record"><div class="mat-table__name"><a class="mat-mono" href="/Rules/Edit?id=@r.Id">@Model.RecordText(r)</a><partial name="_ManagedBadge" model="r.ManagedBy" /></div></td>
+                        <td data-label="Record" class="mat-table__primary"><div class="mat-table__name"><a class="mat-mono" href="/Rules/Edit?id=@r.Id">@Model.RecordText(r)</a><partial name="_ManagedBadge" model="r.ManagedBy" /></div></td>
                         <td data-label="Source" class="mat-hide-sm mat-muted">@(activeLabel ?? "no sources")</td>
                         <td data-label="Address" class="mat-mono">@(!string.IsNullOrEmpty(r.LastValue) ? r.LastValue : "–")</td>
                         <td data-label="Status"><span class="@Ui.Pill(state)">@statusText</span> <span class="mat-muted mat-hide-sm">@triggerText</span></td>
