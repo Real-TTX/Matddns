@@ -81,7 +81,14 @@ if (string.IsNullOrWhiteSpace(builder.Configuration[MatPlatformSettings.ApiKeyVa
     if (!string.IsNullOrWhiteSpace(engineKey)) builder.Configuration[MatPlatformSettings.ApiKeyVariable] = engineKey.Trim();
 }
 // The anonymous /api and /api/health keep the limit of the other monitoring endpoints (60 requests per minute and address).
-var platform = builder.AddMatPlatform<MatddnsPlatform>(o => MatddnsPlatform.Describe(o, smtp), o => o.AnonymousPermitPerMinute = 60);
+var platform = builder.AddMatPlatform<MatddnsPlatform>(o => MatddnsPlatform.Describe(o, smtp), o =>
+{
+    o.AnonymousPermitPerMinute = 60;
+    // The Connections area (System -> Connections): Matddns has no roles, every account is an administrator. What it uses (MatIdentity, MatSMTP)
+    // comes from variables only, so no DataDirectory: nothing is entered by hand and MatPlatform keeps no file of its own.
+    o.ConnectionsAccess = http => Task.FromResult(http.User.Identity?.IsAuthenticated == true);
+    o.UiLanguage = _ => "en";
+});
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(opt =>

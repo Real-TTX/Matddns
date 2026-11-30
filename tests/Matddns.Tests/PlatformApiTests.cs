@@ -124,6 +124,37 @@ public sealed class PlatformDefinitionTests(MatddnsFactory site) : IClassFixture
     }
 
     [Fact]
+    public async Task Contract_2_names_what_Matddns_uses_and_what_it_adds_to_a_home_screen()
+    {
+        using var doc = JsonDocument.Parse(await site.Anonymous().GetStringAsync("/api"));
+        var root = doc.RootElement;
+
+        var consumes = root.GetProperty("consumes").EnumerateArray().ToDictionary(c => c.GetProperty("capability").GetString()!, c => c.GetProperty("optional").GetBoolean());
+        Assert.Equal(new Dictionary<string, bool> { [MatCapabilities.IdentityOidc] = true, [MatCapabilities.MailSmtp] = true }, consumes);
+
+        var contributes = root.GetProperty("contributes");
+        Assert.Equal("/img/logo.svg", Assert.Single(contributes.GetProperty("launchers").EnumerateArray()).GetProperty("icon").GetString());
+        var widgets = contributes.GetProperty("widgets").EnumerateArray().Select(w => w.GetProperty("id").GetString()).ToList();
+        Assert.Equal(["addresses", MatddnsPlatform.ChangesWidget], widgets);
+        Assert.Contains(contributes.GetProperty("quickActions").EnumerateArray(), q => q.GetProperty("action").GetString() == "runNow");
+    }
+
+    [Fact]
+    public async Task The_changes_widget_lists_the_newest_IP_changes_for_a_key_only()
+    {
+        var history = site.Services.GetRequiredService<HistoryService>();
+        history.Record("r-widget", "widget.example.com", "A", "198.51.100.77", "Home · Public IP");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.Anonymous().GetAsync($"/api/widgets/{MatddnsPlatform.ChangesWidget}")).StatusCode);
+
+        using var doc = JsonDocument.Parse(await site.Api().GetStringAsync($"/api/widgets/{MatddnsPlatform.ChangesWidget}"));
+        var items = doc.RootElement.GetProperty("items").EnumerateArray().ToList();
+        Assert.InRange(items.Count, 1, 8);
+        Assert.Equal("widget.example.com (A) → 198.51.100.77", items[0].GetProperty("title").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await site.Api().GetAsync("/api/widgets/unknown")).StatusCode);
+    }
+
+    [Fact]
     public async Task The_texts_follow_accept_language()
     {
         var client = site.Anonymous();
