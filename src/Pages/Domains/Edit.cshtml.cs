@@ -162,14 +162,14 @@ public class EditModel : PageModel
             zone = (DomainZone ?? "").Trim().TrimEnd('.');
             rec = string.IsNullOrWhiteSpace(RecordName) ? "@" : RecordName.Trim().TrimEnd('.');
             if (!InputCheck.IsHostname(zone)) { Error = "Enter the zone, for example example.com."; return RedirectToPage("Edit", new { id = Id }); }
-            fqdn = (rec is "@" or "*" or "") ? zone : $"{rec}.{zone}";
+            fqdn = InputCheck.RecordFqdn(rec, zone);
         }
         else
         {
             fqdn = (Hostname ?? "").Trim().TrimEnd('.');
             if (Type == DnsRecordType.CNAME) Type = DnsRecordType.A; // DynDNS cannot set CNAME
         }
-        if (!InputCheck.IsHostname(fqdn)) { Error = $"'{fqdn}' is not a valid hostname, for example home.example.com."; return RedirectToPage("Edit", new { id = Id }); }
+        if (!InputCheck.IsRecordName(fqdn)) { Error = $"'{fqdn}' is not a valid hostname, for example home.example.com."; return RedirectToPage("Edit", new { id = Id }); }
         if (group.Entries.Any(e => e.Type == Type && e.Hostname.Equals(fqdn, StringComparison.OrdinalIgnoreCase)))
         { Error = $"{fqdn} ({Type}) is already in this group."; return RedirectToPage("Edit", new { id = Id }); }
 

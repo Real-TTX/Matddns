@@ -15,6 +15,22 @@ public class AppConfig
     /// at the provider and drops them here (see <c>OwnedRecords</c>). Never one Matddns did not create.
     /// </summary>
     public List<PendingRecordDelete> PendingDeletes { get; set; } = new();
+
+    /// <summary>
+    /// Removes source entries from the failover lists of the rules together with their CNAME targets, which belong to the same position: the target of a
+    /// later source must not slide onto the one before it. Used by the pages and the management API when a source or an entry is deleted.
+    /// </summary>
+    public void DropSourceEntries(ICollection<string> entryIds)
+    {
+        if (entryIds.Count == 0) return;
+        foreach (var r in Rules)
+            for (var i = r.SourceEntryIdsInOrder.Count - 1; i >= 0; i--)
+                if (entryIds.Contains(r.SourceEntryIdsInOrder[i]))
+                {
+                    r.SourceEntryIdsInOrder.RemoveAt(i);
+                    if (i < r.CnameTargets.Count) r.CnameTargets.RemoveAt(i);
+                }
+    }
 }
 
 /// <summary>A record Matddns created at the provider and has to delete there, with what it needs to do so after its group is gone.</summary>

@@ -132,26 +132,34 @@ builder.Services.Configure<Microsoft.AspNetCore.Mvc.RazorPages.RazorPagesOptions
 });
 
 // Rate limiting: protect the anonymous surface (token-guarded DynDNS/peer endpoints, monitoring API) from brute force / floods.
-// Partitioned per client IP. Behind a reverse proxy, configure ForwardedHeaders so this sees the real IP.
+// Partitioned per client IPv4 address or IPv6 /64 (ClientAddress). Behind a reverse proxy, configure ForwardedHeaders so this sees the real IP.
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.AddPolicy("login", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
-            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ClientAddress.KeyOf(ctx),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(5) }));
     options.AddPolicy("api", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
-            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ClientAddress.KeyOf(ctx),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
     // The anonymous monitoring state (GET /api/state without a key or token) is answered by a middleware, not by an endpoint, so an endpoint
     // policy never sees it: it gets the same limit as the "api" policy here. Everything else passes this limiter untouched.
-    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
-        MonitoringCompatibility.IsAnonymousState(ctx.Request)
-            ? RateLimitPartition.GetFixedWindowLimiter(
-                "state:" + (ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown"),
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) })
-            : RateLimitPartition.GetNoLimiter(string.Empty));
+    // A sign-in costs 600,000 rounds of PBKDF2: at most two are checked at the same time (the rest wait in a queue), so many addresses together cannot
+    // keep the CPU busy with them.
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+        PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+            MonitoringCompatibility.IsAnonymousState(ctx.Request)
+                ? RateLimitPartition.GetFixedWindowLimiter(
+                    "state:" + ClientAddress.KeyOf(ctx),
+                    _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) })
+                : RateLimitPartition.GetNoLimiter(string.Empty)),
+        PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+            HttpMethods.IsPost(ctx.Request.Method) && ctx.Request.Path.Equals("/Login", StringComparison.OrdinalIgnoreCase)
+                ? RateLimitPartition.GetConcurrencyLimiter("password-checks",
+                    _ => new ConcurrencyLimiterOptions { PermitLimit = 2, QueueLimit = 64, QueueProcessingOrder = QueueProcessingOrder.OldestFirst })
+                : RateLimitPartition.GetNoLimiter(string.Empty)));
 });
 
 var app = builder.Build();
@@ -283,7 +291,7 @@ app.MapGet("/api/update", async (HttpContext ctx, PushReceiver push) =>
     var ipv6 = q["ipv6"].FirstOrDefault();
     var ipAuto = q["ip"].FirstOrDefault();
     var caller = ctx.Connection.RemoteIpAddress?.ToString();
-    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, ctx.RequestAborted);
+    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, app.Lifetime.ApplicationStopping); // a router that hangs up does not cancel a write
     return r.Status switch
     {
         "ok" => Results.Json(new { status = "ok", changed = r.Changed, ipv4 = r.Ipv4, ipv6 = r.Ipv6, time = DateTime.UtcNow }, statusCode: 200),
@@ -308,7 +316,7 @@ async Task<IResult> DynDns2Update(HttpContext ctx, PushReceiver push)
     var ipv6 = q["ipv6"].FirstOrDefault() ?? q["myipv6"].FirstOrDefault() ?? q["myip6"].FirstOrDefault();
     var ipAuto = q["ip"].FirstOrDefault();
     var caller = ctx.Connection.RemoteIpAddress?.ToString();
-    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, ctx.RequestAborted);
+    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, app.Lifetime.ApplicationStopping); // a router that hangs up does not cancel a write
     var body = r.Status switch
     {
         "unauthorized" => "badauth",

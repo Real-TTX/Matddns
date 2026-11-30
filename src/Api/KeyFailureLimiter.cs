@@ -84,7 +84,7 @@ public static class KeyFailureLimit
             }
 
             var limiter = http.RequestServices.GetRequiredService<KeyFailureLimiter>();
-            var address = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var address = Matddns.Services.ClientAddress.KeyOf(http);
             if (limiter.RetryAfter(address) is { } wait && !MonitoringCompatibility.IsAnonymousState(http.Request) && !await IsValidAsync(http, engine, engineKey))
             {
                 const string message = "Too many requests with a wrong key. Try again later.";

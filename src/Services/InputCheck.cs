@@ -16,4 +16,18 @@ public static class InputCheck
     /// <summary>A DNS name such as <c>home.example.com</c> (letters, digits, '-', '_'; a trailing dot is ignored).</summary>
     public static bool IsHostname(string? value)
         => !string.IsNullOrWhiteSpace(value) && PushReceiver.IsValidHostname(value.Trim().TrimEnd('.').ToLowerInvariant());
+
+    /// <summary>The name of a record: a <see cref="IsHostname">DNS name</see>, or one whose first label is the wildcard <c>*</c> (<c>*.example.com</c>).</summary>
+    public static bool IsRecordName(string? value)
+    {
+        var name = (value ?? "").Trim().TrimEnd('.');
+        return name.StartsWith("*.", StringComparison.Ordinal) ? IsHostname(name[2..]) : IsHostname(name);
+    }
+
+    /// <summary>
+    /// The full name of the record <paramref name="record"/> in <paramref name="zone"/>: the zone itself for <c>@</c> or nothing, <c>*.zone</c> for the wildcard
+    /// (never the zone: a provider that is given the full name, Cloudflare, would write the apex), otherwise <c>record.zone</c>.
+    /// </summary>
+    public static string RecordFqdn(string? record, string zone)
+        => string.IsNullOrWhiteSpace(record) || record == "@" ? zone : $"{record}.{zone}";
 }

@@ -59,19 +59,19 @@ public class PushReceiver
         }
 
         string? newV4 = null, newV6 = null;
-        void Consider(string? s)
+        void Consider(string? s, bool onlyPublic = false)
         {
-            if (string.IsNullOrWhiteSpace(s)) return;
-            s = s.Trim();
-            if (!IPAddress.TryParse(s, out var a)) return;
-            if (a.IsIPv4MappedToIPv6) { a = a.MapToIPv4(); s = a.ToString(); } // ::ffff:1.2.3.4 -> 1.2.3.4 (dual-stack caller IP)
-            if (a.AddressFamily == AddressFamily.InterNetworkV6) newV6 ??= s;
-            else newV4 ??= s;
+            if (Canonical(s) is not { } a) return;
+            var text = a.ToString();
+            if (onlyPublic && !(a.AddressFamily == AddressFamily.InterNetworkV6 ? IpFilter.IsGlobalV6(text) : IpFilter.IsPublicV4(text))) return;
+            if (a.AddressFamily == AddressFamily.InterNetworkV6) newV6 ??= text;
+            else newV4 ??= text;
         }
         Consider(ipv4);
         Consider(ipv6);
         Consider(ipAuto);
-        if (newV4 == null && newV6 == null) Consider(callerIp); // no explicit IP -> use the caller's
+        // No address given: the caller's, but only a public one (behind a proxy without forwarded headers it would be the proxy's private address).
+        if (newV4 == null && newV6 == null) Consider(callerIp, onlyPublic: true);
 
         if (newV4 == null && newV6 == null)
         {
@@ -108,6 +108,22 @@ public class PushReceiver
         _log.Log(LogLevel.Info, $"src:{grp.Name}", $"push from {callerIp ?? "?"}: {joined}{(changed ? " (changed)" : " (unchanged)")}");
         return new PushOutcome(200, "ok", changed, newV4, newV6);
     }
+
+    /// <summary>
+    /// An address as it is written: <c>::ffff:1.2.3.4</c> becomes <c>1.2.3.4</c>, IPv6 is written short; null for anything else. An IPv4 address must be written in
+    /// the usual four numbers: <c>1.2.3</c> or <c>0x7f.1</c>, which the parser also takes, are refused rather than published as something else.
+    /// </summary>
+    internal static IPAddress? Canonical(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s) || !IPAddress.TryParse(s.Trim(), out var a)) return null;
+        if (a.IsIPv4MappedToIPv6) a = a.MapToIPv4(); // ::ffff:1.2.3.4 -> 1.2.3.4 (dual-stack caller IP)
+        else if (a.AddressFamily == AddressFamily.InterNetwork && a.ToString() != s.Trim()) return null;
+        if (a.AddressFamily == AddressFamily.InterNetworkV6 && a.ScopeId != 0) return null; // fe80::1%eth0 is no address for DNS
+        return a;
+    }
+
+    /// <summary>The most hosts one dynamic receiver keeps as entries; beyond that the ones that reported least recently go.</summary>
+    public const int MaxDynamicEntries = 256;
 
     /// <summary>Dynamic receiver: validate the hostname against the configured namespace, then write the record to the zone of its domain group.</summary>
     private async Task<PushOutcome> DynamicAsync(SourceGroup grp, Rule rule, string? hostname, string? newV4, string? newV6, string joined, string? callerIp, CancellationToken ct)
@@ -155,7 +171,19 @@ public class PushReceiver
             if (g == null) return false;
             var before = UpdaterService.Fingerprint(g);
             var e = g.Entries.FirstOrDefault(x => string.Equals(x.Label, host, StringComparison.OrdinalIgnoreCase));
-            if (e == null) { e = new SourceEntry { Label = host }; g.Entries.Add(e); }
+            if (e == null)
+            {
+                // only a host that was written gets an entry: random names under the namespace must not fill config.json
+                if (!any) return false;
+                e = new SourceEntry { Label = host, LastChecked = DateTime.UtcNow };
+                g.Entries.Add(e);
+                if (g.Entries.Count > MaxDynamicEntries)
+                {
+                    var oldest = g.Entries.OrderBy(x => x.LastChecked ?? DateTime.MinValue).Take(g.Entries.Count - MaxDynamicEntries).Select(x => x.Id).ToHashSet();
+                    g.Entries.RemoveAll(x => oldest.Contains(x.Id));
+                    c.DropSourceEntries(oldest);
+                }
+            }
             if (newV4 != null) e.CurrentIp = newV4;
             if (newV6 != null) e.CurrentIpv6 = newV6;
             e.LastChecked = DateTime.UtcNow;

@@ -276,10 +276,8 @@ public class EditModel : PageModel
         {
             var g = c.Sources.FirstOrDefault(x => x.Id == Id);
             if (g == null) return;
-            var entryIds = g.Entries.Select(e => e.Id).ToHashSet();
             c.Sources.Remove(g);
-            foreach (var r in c.Rules)
-                r.SourceEntryIdsInOrder.RemoveAll(id => entryIds.Contains(id));
+            c.DropSourceEntries(g.Entries.Select(e => e.Id).ToHashSet());
         });
         Notice = "Source deleted.";
         return RedirectToPage("Index");
@@ -326,8 +324,7 @@ public class EditModel : PageModel
         {
             var g = c.Sources.FirstOrDefault(x => x.Id == Id);
             g?.Entries.RemoveAll(e => e.Id == EntryId);
-            foreach (var r in c.Rules)
-                r.SourceEntryIdsInOrder.RemoveAll(id => id == EntryId);
+            c.DropSourceEntries([EntryId]);
         });
         Notice = "Entry removed";
         return RedirectToPage("Edit", new { id = Id });
