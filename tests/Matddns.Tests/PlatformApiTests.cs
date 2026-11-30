@@ -108,7 +108,7 @@ public sealed class PlatformDefinitionTests(MatddnsFactory site) : IClassFixture
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        Assert.Equal(1, root.GetProperty("contract").GetInt32());
+        Assert.Equal(2, root.GetProperty("contract").GetInt32());
         Assert.Equal("matddns", root.GetProperty("app").GetProperty("id").GetString());
         Assert.Equal("#204db6", root.GetProperty("app").GetProperty("accent").GetString());
         Assert.True(root.GetProperty("auth").GetProperty("apiKey").GetBoolean());
@@ -121,6 +121,37 @@ public sealed class PlatformDefinitionTests(MatddnsFactory site) : IClassFixture
         Assert.Contains(root.GetProperty("actions").EnumerateArray(), a => a.GetProperty("id").GetString() == "runNow" && a.GetProperty("kind").GetString() == "post");
         // Matddns has no roles: every account may do everything.
         Assert.False(root.TryGetProperty("roles", out var roles) && roles.GetArrayLength() > 0);
+    }
+
+    [Fact]
+    public async Task Contract_2_names_what_Matddns_uses_and_what_it_adds_to_a_home_screen()
+    {
+        using var doc = JsonDocument.Parse(await site.Anonymous().GetStringAsync("/api"));
+        var root = doc.RootElement;
+
+        var consumes = root.GetProperty("consumes").EnumerateArray().ToDictionary(c => c.GetProperty("capability").GetString()!, c => c.GetProperty("optional").GetBoolean());
+        Assert.Equal(new Dictionary<string, bool> { [MatCapabilities.IdentityOidc] = true, [MatCapabilities.MailSmtp] = true }, consumes);
+
+        var contributes = root.GetProperty("contributes");
+        Assert.Equal("/img/logo.svg", Assert.Single(contributes.GetProperty("launchers").EnumerateArray()).GetProperty("icon").GetString());
+        var widgets = contributes.GetProperty("widgets").EnumerateArray().Select(w => w.GetProperty("id").GetString()).ToList();
+        Assert.Equal(["addresses", MatddnsPlatform.ChangesWidget], widgets);
+        Assert.Contains(contributes.GetProperty("quickActions").EnumerateArray(), q => q.GetProperty("action").GetString() == "runNow");
+    }
+
+    [Fact]
+    public async Task The_changes_widget_lists_the_newest_IP_changes_for_a_key_only()
+    {
+        var history = site.Services.GetRequiredService<HistoryService>();
+        history.Record("r-widget", "widget.example.com", "A", "198.51.100.77", "Home · Public IP");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.Anonymous().GetAsync($"/api/widgets/{MatddnsPlatform.ChangesWidget}")).StatusCode);
+
+        using var doc = JsonDocument.Parse(await site.Api().GetStringAsync($"/api/widgets/{MatddnsPlatform.ChangesWidget}"));
+        var items = doc.RootElement.GetProperty("items").EnumerateArray().ToList();
+        Assert.InRange(items.Count, 1, 8);
+        Assert.Equal("widget.example.com (A) → 198.51.100.77", items[0].GetProperty("title").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await site.Api().GetAsync("/api/widgets/unknown")).StatusCode);
     }
 
     [Fact]

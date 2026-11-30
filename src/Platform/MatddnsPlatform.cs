@@ -20,8 +20,9 @@ public sealed class MatddnsPlatform(
     UpdaterService updater,
     LogService log,
     NotificationService notifications,
+    HistoryService history,
     IHostApplicationLifetime lifetime)
-    : IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth
+    : IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth, IMatPlatformWidgets
 {
     /// <summary>The id of Matddns in the platform (MatDesign AppRegistry.cs) and the default client id in MatIdentity.</summary>
     public const string AppId = "matddns";
@@ -149,12 +150,54 @@ public sealed class MatddnsPlatform(
             ShowIf = hookOn,
         });
 
-        o.PostAction("runNow",T("Jetzt aktualisieren", "Update now"), "refresh");
+        o.PostAction("runNow", T("Jetzt aktualisieren", "Update now"), "refresh");
         o.LinkAction("open", T("Matddns öffnen", "Open Matddns"), "external", "/");
         o.LinkAction("sources", T("Quellen", "Sources"), "network", "/Sources");
         o.LinkAction("log", T("Protokoll", "Log"), "file-text", "/Log");
         o.LinkAction("openSystem", T("Alle Einstellungen", "All settings"), "settings", "/System");
         o.LinkAction("openNotifications", T("Benachrichtigungen öffnen", "Open notifications"), "bell", "/System?tab=notifications");
+
+        // Contract 2: what Matddns uses (both only through their variables, MATIDENTITY_* and MATSMTP_*) and what it adds to the home screen of a shell.
+        o.Consumes(MatCapabilities.IdentityOidc, optional: true);
+        o.Consumes(MatCapabilities.MailSmtp, optional: true);
+        o.Launcher(LauncherId, "Matddns", "/img/logo.svg", "/");
+        o.QuickAction(LauncherId, T("Jetzt aktualisieren", "Update now"), "refresh", action: "runNow");
+        o.QuickAction(LauncherId, T("Protokoll", "Log"), "file-text", url: "/Log");
+        o.Widget(new MatWidget("addresses", T("Öffentliche Adressen", "Public addresses"), MatWidgetKinds.Tiles, "medium")
+        {
+            Items = ["ipv4", "ipv6", "recordsInSync", "failovers"],
+            Icon = "globe",
+            Url = "/",
+            Refresh = 60,
+        });
+        o.Widget(new MatWidget(ChangesWidget, T("Letzte IP-Wechsel", "Recent IP changes"), MatWidgetKinds.List, "medium")
+        {
+            Icon = "clock",
+            Url = "/",
+            Refresh = 60,
+        });
+    }
+
+    /// <summary>The icon of Matddns on the home screen of a shell.</summary>
+    public const string LauncherId = "matddns";
+
+    /// <summary>The list widget with the newest IP changes (<c>GET /api/widgets/changes</c>).</summary>
+    public const string ChangesWidget = "changes";
+
+    public Task<IReadOnlyList<MatWidgetItem>?> GetWidgetAsync(string id, MatPlatformCall call, CancellationToken ct)
+    {
+        if (id != ChangesWidget) return Task.FromResult<IReadOnlyList<MatWidgetItem>?>(null);
+        IReadOnlyList<MatWidgetItem> rows = history.All().Take(8)
+            .Select(c => new MatWidgetItem($"{c.Record} ({c.Type}) → {c.Value}")
+            {
+                Subtitle = StatusService.Describe(c),
+                Icon = "globe",
+                Url = "/",
+                Time = Utc(c.Time),
+                Level = "info",
+            })
+            .ToList();
+        return Task.FromResult<IReadOnlyList<MatWidgetItem>?>(rows);
     }
 
     public Task<IReadOnlyList<MatHealthCheck>> CheckHealthAsync(MatPlatformCall call, CancellationToken ct)
