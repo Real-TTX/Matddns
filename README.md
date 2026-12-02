@@ -611,7 +611,7 @@ accent (`theme-color`); on iOS the installed app keeps the standard status bar, 
   `src/wwwroot/matui` are a copy, not a link, so the app also works offline and as an installed app;
   `scripts/update-matui.ps1` fetches a newer release from a running MatDesign. The few styles only
   Matddns needs are in `src/wwwroot/css/matddns.css` (prefix `md-`); the service worker (`sw.js`) is
-  versioned with the build
+  versioned with the build. The look is `airy` (`data-look` on `<html>` in every layout, MatDesign rule COLOR-12)
 - `System.Text.Json` config in `/data/config.json` (atomic + fsync'd, schema-migrated on load);
   DataProtection keys in `/data/keys`
 - Passwords hashed with **PBKDF2-SHA256** (600,000 iterations; older hashes are upgraded on the next
