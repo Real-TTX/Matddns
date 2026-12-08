@@ -87,4 +87,12 @@ public class SourceEntry
     public string? CurrentIpv6 { get; set; }     // IPv6
     public DateTime? LastChecked { get; set; }
     public string? LastError { get; set; }
+
+    /// <summary>Lookups of the public IPv4 in a row that found nothing while the last address was kept (it is dropped at the third); not written while 0.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int MissesIpv4 { get; set; }
+
+    /// <summary>The same for the public IPv6.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int MissesIpv6 { get; set; }
 }

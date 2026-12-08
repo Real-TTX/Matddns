@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using Matddns.Models;
 
 namespace Matddns.Services;
@@ -20,6 +23,47 @@ public class UpdaterService : BackgroundService
 
     // one evaluation pass at a time: the periodic loop and an on-demand run (management API) never overlap
     private readonly SemaphoreSlim _pass = new(1, 1);
+
+    // ends the passes asked for through the APIs when the app stops (they run detached from the request that asked)
+    private readonly CancellationTokenSource _stop = new();
+
+    // the pass asked for through the APIs: 0 none, 1 waiting for the pass that runs, 2 running; asked again while it runs = one more afterwards
+    private readonly object _demandGate = new();
+    private int _demandState;
+    private bool _demandAgain;
+    private volatile bool _passActive;
+    private long _lastPassTicks;
+
+    // Netcup legacy: when each zone (of one account) was last compared with the provider and its TTL read
+    private readonly ConcurrentDictionary<string, DateTime> _zoneChecked = new();
+
+    /// <summary>How often a Netcup zone is compared with the provider (records changed by hand are written again) and its TTL read.</summary>
+    internal static readonly TimeSpan ZoneCheckInterval = TimeSpan.FromHours(1);
+
+    /// <summary>When a check of a zone failed (no answer, a login refused), the next one comes this much later instead of an hour.</summary>
+    internal static readonly TimeSpan ZoneCheckRetry = TimeSpan.FromMinutes(5);
+
+    /// <summary>The clock of the hourly zone check (the tests move it).</summary>
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>A record Matddns created is deleted at most this many times in vain; then it is given up (and said so in the log).</summary>
+    internal const int MaxDeleteAttempts = 20;
+
+    /// <summary>Lookups of the public IP in a row that may find nothing before the last address is dropped.</summary>
+    internal const int MaxPublicIpMisses = 3;
+
+    /// <summary>A pass runs now (the periodic one or one asked for).</summary>
+    public bool Running => _passActive;
+
+    /// <summary>When the last pass ended (UTC); null = none since the start.</summary>
+    public DateTime? LastPassAt
+    {
+        get
+        {
+            var ticks = Interlocked.Read(ref _lastPassTicks);
+            return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+        }
+    }
 
     public UpdaterService(
         ConfigService config,
@@ -60,19 +104,14 @@ public class UpdaterService : BackgroundService
         {
             try
             {
-                await _pass.WaitAsync(stoppingToken);
-                try
-                {
-                    await RefreshSourcesAsync(stoppingToken);
-                    await RunRulesAsync(stoppingToken);
-                }
-                finally { _pass.Release(); }
+                await PassAsync(force: false, stoppingToken);
                 if ((DateTime.UtcNow - lastRetention).TotalHours >= 1)
                 {
                     _log.ApplyRetention();
                     lastRetention = DateTime.UtcNow;
                 }
             }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
                 _log.Log(LogLevel.Error, "updater", $"loop: {ex.Message}");
@@ -81,20 +120,81 @@ public class UpdaterService : BackgroundService
         }
     }
 
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        _stop.Cancel();
+        return base.StopAsync(cancellationToken);
+    }
+
+    // One pass: the sources that are due, then the rules. A cancellation ends it without counting anything as a failure.
+    private async Task PassAsync(bool force, CancellationToken ct, Action? started = null)
+    {
+        await _pass.WaitAsync(ct);
+        _passActive = true;
+        try
+        {
+            started?.Invoke();
+            await RefreshSourcesAsync(ct);
+            await RunRulesAsync(ct, force);
+            Interlocked.Exchange(ref _lastPassTicks, DateTime.UtcNow.Ticks);
+        }
+        finally
+        {
+            _passActive = false;
+            _pass.Release();
+        }
+    }
+
     /// <summary>
-    /// Runs one evaluation pass now instead of waiting for the next 15-second cycle (management API <c>POST /api/v1/run</c>):
+    /// Runs one evaluation pass now instead of waiting for the next 15-second cycle and waits for it:
     /// refreshes the sources that are due and evaluates every enabled rule, ignoring the error back-off. A rule whose
     /// chosen value did not change is not written again, so this never causes needless DNS updates.
     /// </summary>
-    public async Task RunNowAsync(CancellationToken ct)
+    public Task RunNowAsync(CancellationToken ct) => PassAsync(force: true, ct);
+
+    /// <summary>The answer to a pass asked for: <paramref name="Started"/> when it starts now, <paramref name="Running"/> when a pass runs (or is about to).</summary>
+    public readonly record struct RunRequest(bool Started, bool Running);
+
+    /// <summary>
+    /// Starts a pass like <see cref="RunNowAsync"/> in the background, detached from the caller (<c>POST /api/v1/run</c>, the platform action
+    /// <c>runNow</c>): a caller that goes away cancels nothing, only the app stopping does. A pass that already runs is not started twice:
+    /// the answer is <c>Started = false</c>, and one more pass follows it, so a change made before the question is evaluated too.
+    /// </summary>
+    public RunRequest RequestRun()
     {
-        await _pass.WaitAsync(ct);
-        try
+        lock (_demandGate)
         {
-            await RefreshSourcesAsync(ct);
-            await RunRulesAsync(ct, force: true);
+            if (_demandState == 1) return new RunRequest(false, true);                          // asked already; it starts after the pass that runs
+            if (_demandState == 2) { _demandAgain = true; return new RunRequest(false, true); } // runs now: once more afterwards
+            _demandState = 1;
         }
-        finally { _pass.Release(); }
+        var started = !_passActive; // while the periodic pass runs, this one waits for it (and is the pass that follows)
+        _ = Task.Run(RunDemandedAsync, CancellationToken.None);
+        return new RunRequest(started, true);
+    }
+
+    private async Task RunDemandedAsync()
+    {
+        var ct = _stop.Token;
+        while (true)
+        {
+            try { await PassAsync(force: true, ct, () => { lock (_demandGate) _demandState = 2; }); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { _log.Log(LogLevel.Error, "updater", $"run: {ex.Message}"); }
+
+            lock (_demandGate)
+            {
+                if (_demandAgain && !ct.IsCancellationRequested)
+                {
+                    _demandAgain = false;
+                    _demandState = 1;
+                    continue;
+                }
+                _demandAgain = false;
+                _demandState = 0;
+                return;
+            }
+        }
     }
     // ---- sources ----
 
@@ -190,11 +290,49 @@ public class UpdaterService : BackgroundService
     {
         var ip = await _publicIp.GetPublicIpAsync(ct);
         var ipv6 = await _publicIp.GetPublicIpv6Async(ct);
-        WriteSingleEntry(group.Id, "Public IP", ip, ipv6, (ip == null && ipv6 == null) ? "no IP" : null);
-        if (ip != null || ipv6 != null)
+        string? error = null;
+        MutateGroup(group.Id, g =>
+        {
+            if (g.Entries.Count == 0) g.Entries.Add(new SourceEntry());
+            var entry = g.Entries[0];
+            entry.Label = "Public IP";
+            error = ApplyPublicIp(entry, ip, ipv6);
+            entry.LastChecked = DateTime.UtcNow;
+        });
+        if (error == null)
             _log.Log(LogLevel.Debug, $"src:{group.Name}", $"Public IP v4={ip ?? "-"} v6={ipv6 ?? "-"}");
         else
-            _log.Log(LogLevel.Warn, $"src:{group.Name}", "could not resolve public IP");
+            _log.Log(LogLevel.Warn, $"src:{group.Name}", $"public IP: {error}");
+    }
+
+    /// <summary>
+    /// Takes a lookup of the public IP into <paramref name="entry"/>: an address that was not found keeps the last one, with the error set, until
+    /// <see cref="MaxPublicIpMisses"/> lookups in a row found nothing (a short outage of the echo services must not empty the records' source).
+    /// Returns the error (null when every address that was there was found again).
+    /// </summary>
+    internal static string? ApplyPublicIp(SourceEntry entry, string? ipv4, string? ipv6)
+    {
+        (entry.CurrentIp, entry.MissesIpv4, var kept4) = KeepLast(entry.CurrentIp, ipv4, entry.MissesIpv4);
+        (entry.CurrentIpv6, entry.MissesIpv6, var kept6) = KeepLast(entry.CurrentIpv6, ipv6, entry.MissesIpv6);
+
+        string? error;
+        if (kept4 || kept6)
+        {
+            var family = kept4 && kept6 ? "the public IP" : kept4 ? "the public IPv4" : "the public IPv6";
+            var misses = Math.Max(entry.MissesIpv4, entry.MissesIpv6);
+            error = $"could not look up {family}; keeping the last address ({misses} of {MaxPublicIpMisses} tries)";
+        }
+        else error = entry.CurrentIp == null && entry.CurrentIpv6 == null ? "no IP" : null;
+        entry.LastError = error;
+        return error;
+    }
+
+    private static (string? Value, int Misses, bool Kept) KeepLast(string? last, string? found, int misses)
+    {
+        if (found != null) return (found, 0, false);
+        if (last == null) return (null, 0, false);
+        misses++;
+        return misses >= MaxPublicIpMisses ? (null, 0, false) : (last, misses, true);
     }
 
     private async Task RefreshUnifiAsync(SourceGroup group, UnifiSettings settings, CancellationToken ct)
@@ -359,10 +497,54 @@ public class UpdaterService : BackgroundService
             if (rule != null) change(rule);
         });
 
+    /// <summary>Netcup legacy: what one pass does in one zone of one account, in one session.</summary>
+    private sealed class NetcupBatch(string key, NetcupSettings account, string zone, bool check)
+    {
+        public string Key { get; } = key;
+        public NetcupSettings Account { get; } = account;
+        public string Zone { get; } = zone;
+        /// <summary>The hourly check is due: the TTL is read and every record the rules keep in the zone is compared with the provider.</summary>
+        public bool Check { get; } = check;
+        public List<NetcupJob> Jobs { get; } = new();
+        public List<PendingRecordDelete> Deletes { get; } = new();
+        public bool HasWork => Jobs.Count > 0 || Deletes.Count > 0;
+    }
+
+    /// <summary>A record of a rule in a <see cref="NetcupBatch"/>: a write the rule decided now, or (<paramref name="VerifyOnly"/>) its last value compared again.</summary>
+    private sealed record NetcupJob(Rule Rule, DomainGroup Group, DomainEntry Entry, string Host, string Value, string? SourceId, int Index, string Signature, bool VerifyOnly);
+
+    // The account (its three credentials) and the zone, hashed: the key of a session and of the hourly check.
+    private static string ZoneKey(NetcupSettings a, string zone) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{a.CustomerNumber.Trim()}\n{a.ApiKey}\n{a.ApiPassword}\n{zone.ToLowerInvariant()}")));
+
+    private bool ZoneCheckDue(string key) => !_zoneChecked.TryGetValue(key, out var at) || Clock() - at >= ZoneCheckInterval;
+
+    private static bool IsOk(Rule r) => r.LastResult != null && r.LastResult.StartsWith("ok", StringComparison.OrdinalIgnoreCase);
+
+    private static (DomainGroup? Group, DomainEntry? Entry) Target(Rule rule, AppConfig cfg)
+    {
+        var g = cfg.Domains.FirstOrDefault(d => d.Id == rule.DomainGroupId);
+        return (g, g?.Entries.FirstOrDefault(e => e.Id == rule.DomainEntryId));
+    }
+
     private async Task RunRulesAsync(CancellationToken ct, bool force = false)
     {
         var cfg = _config.Current;
         var now = DateTime.UtcNow;
+
+        // Netcup legacy: everything of one zone (one account) goes into one session after the loop
+        var batches = new Dictionary<string, NetcupBatch>();
+        NetcupBatch Batch(NetcupSettings account, string zone)
+        {
+            var key = ZoneKey(account, zone);
+            if (!batches.TryGetValue(key, out var b)) batches[key] = b = new NetcupBatch(key, account, zone, ZoneCheckDue(key));
+            return b;
+        }
+        NetcupBatch? BatchOf(DomainGroup g, DomainEntry e) =>
+            g.Kind == DomainKind.Netcup && g.Netcup is { } account ? Batch(account, RecordWriter.ZoneAndHost(e).zone) : null;
+
+        var evaluated = new HashSet<string>();
+        var unchanged = new HashSet<string>();
         foreach (var rule in cfg.Rules)
         {
             if (!rule.Enabled) continue;
@@ -370,16 +552,44 @@ public class UpdaterService : BackgroundService
             var signature = SourceSignature(rule, cfg);
             if (!force && !RuleDue(rule, now, signature)) continue;
 
-            try { await RunSingleRuleAsync(rule, cfg, signature, ct); }
-            catch (Exception ex)
+            evaluated.Add(rule.Id);
+            try
             {
-                // leave LastSourceSignature untouched so the failed evaluation is retried next cycle
-                _log.Log(LogLevel.Error, $"rule:{RuleDesc(rule, cfg)}", ex.Message);
-                MutateRule(rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastResult = "error: " + ex.Message; r.FailCount++; });
-                if (rule.FailCount == 0)
-                    _notify.Notify(new Notification(NotificationKind.Failure, $"{RuleDesc(rule, cfg)} could not be updated", $"{RuleDesc(rule, cfg)}: {ex.Message}. Matddns keeps trying."));
+                if (await RunSingleRuleAsync(rule, cfg, signature, BatchOf, ct)) unchanged.Add(rule.Id);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } // stopping: nothing failed
+            catch (Exception ex) { FailRule(rule, cfg, ex.Message); }
         }
+
+        QueueDeletes(cfg, Batch, now);
+
+        // A zone that is written now or due for its hourly check: every record the rules keep there is compared with the provider in the
+        // same session, so a record changed at Netcup by hand is written again (at most once an hour without other work).
+        foreach (var rule in cfg.Rules)
+        {
+            if (!rule.Enabled || rule.Dynamic) continue;
+            var (g, e) = Target(rule, cfg);
+            if (g is not { Kind: DomainKind.Netcup, Netcup: { } account } || e == null) continue;
+            var b = Batch(account, RecordWriter.ZoneAndHost(e).zone);
+            if (!b.Check && !b.Jobs.Any(j => !j.VerifyOnly) && b.Deletes.Count == 0) continue;
+            if (evaluated.Contains(rule.Id) && !unchanged.Contains(rule.Id)) continue; // decided in this pass (written, failed, no source)
+            if (!IsOk(rule) || rule.LastValue is not { } value || b.Jobs.Any(j => j.Rule.Id == rule.Id)) continue;
+            b.Jobs.Add(new NetcupJob(rule, g, e, RecordWriter.ZoneAndHost(e).host, value, rule.LastUsedSourceId, -1, rule.LastSourceSignature ?? "", VerifyOnly: true));
+        }
+
+        foreach (var b in batches.Values)
+            if (b.HasWork || b.Check)
+                await RunNetcupBatchAsync(b, cfg, ct);
+    }
+
+    // A rule that failed with an exception (not a provider's answer).
+    private void FailRule(Rule rule, AppConfig cfg, string message)
+    {
+        // leave LastSourceSignature untouched so the failed evaluation is retried next cycle
+        _log.Log(LogLevel.Error, $"rule:{RuleDesc(rule, cfg)}", message);
+        MutateRule(rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastResult = "error: " + message; r.LastError = message; r.FailCount++; });
+        if (rule.FailCount == 0)
+            _notify.Notify(new Notification(NotificationKind.Failure, $"{RuleDesc(rule, cfg)} could not be updated", $"{RuleDesc(rule, cfg)}: {message}. Matddns keeps trying."));
     }
 
     // Concatenated current IPs of the rule's sources; changes when any source IP changes.
@@ -394,18 +604,25 @@ public class UpdaterService : BackgroundService
         return sb.ToString();
     }
 
-    private async Task RunSingleRuleAsync(Rule rule, AppConfig cfg, string signature, CancellationToken ct)
+    /// <summary>
+    /// Evaluates one rule: picks its source and writes the value when it changed. A record of a Netcup legacy group is not written here but handed
+    /// to the session of its zone (<paramref name="batchOf"/>). Returns true when the value was unchanged (nothing to write).
+    /// </summary>
+    private async Task<bool> RunSingleRuleAsync(Rule rule, AppConfig cfg, string signature, Func<DomainGroup, DomainEntry, NetcupBatch?> batchOf, CancellationToken ct)
     {
-        var dgroup = cfg.Domains.FirstOrDefault(d => d.Id == rule.DomainGroupId);
-        var dentry = dgroup?.Entries.FirstOrDefault(e => e.Id == rule.DomainEntryId);
+        var (dgroup, dentry) = Target(rule, cfg);
         if (dgroup == null || dentry == null)
         {
             if (rule.LastResult != "target missing")
             {
                 _log.Log(LogLevel.Warn, $"rule:{RuleDesc(rule, cfg)}", "domain/entry not found");
-                MutateRule(rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastResult = "target missing"; r.LastSourceSignature = signature; });
+                MutateRule(rule.Id, r =>
+                {
+                    r.LastRun = DateTime.UtcNow; r.LastResult = "target missing"; r.LastSourceSignature = signature;
+                    r.LastError = "The record of this rule is no longer in its domain group";
+                });
             }
-            return;
+            return false;
         }
 
         var chosen = await ChooseSourceAsync(rule, cfg, dentry, ct);
@@ -420,19 +637,45 @@ public class UpdaterService : BackgroundService
                         $"No source of the rule for {dentry.Hostname} ({dentry.Type}) has a usable address; the record keeps {rule.LastValue ?? "its value"}.",
                         dentry.Hostname, dentry.Type.ToString(), rule.LastValue));
             }
-            MutateRule(rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastResult = "no source"; r.LastSourceSignature = signature; });
-            return;
+            MutateRule(rule.Id, r =>
+            {
+                r.LastRun = DateTime.UtcNow; r.LastResult = "no source"; r.LastSourceSignature = signature;
+                r.LastError = "No source of the rule has a usable address (the record keeps its value)";
+            });
+            return false;
         }
         var (chosenValue, chosenSourceId, chosenIndex) = chosen.Value;
 
-        if (rule.LastValue == chosenValue && rule.LastUsedSourceId == chosenSourceId &&
-            rule.LastResult != null && rule.LastResult.StartsWith("ok", StringComparison.OrdinalIgnoreCase))
+        if (rule.LastValue == chosenValue && rule.LastUsedSourceId == chosenSourceId && IsOk(rule))
         {
-            MutateRule(rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastSourceSignature = signature; });
-            return;
+            MutateRule(rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastSourceSignature = signature; r.LastError = null; });
+            return true;
+        }
+
+        if (batchOf(dgroup, dentry) is { } batch)
+        {
+            batch.Jobs.Add(new NetcupJob(rule, dgroup, dentry, RecordWriter.ZoneAndHost(dentry).host, chosenValue, chosenSourceId, chosenIndex, signature, VerifyOnly: false));
+            return false;
         }
 
         var (ok, msg) = await _writer.WriteAsync(dgroup, dentry, chosenValue, ct);
+        CompleteWrite(rule, cfg, dgroup, dentry, chosenValue, chosenSourceId, chosenIndex, signature, ok, msg);
+        return false;
+    }
+
+    /// <summary>The plain reason of a provider's failure: the message with the provider's name in front (unless it names it already).</summary>
+    internal static string ProviderError(DomainKind kind, string message)
+    {
+        var provider = Matddns.Support.Labels.Domain(kind);
+        return message.StartsWith(provider + ":", StringComparison.OrdinalIgnoreCase) || message.StartsWith("Netcup:", StringComparison.Ordinal)
+            ? message
+            : $"{provider}: {message}";
+    }
+
+    // What follows a write of a rule: its state, the log, the history and the notifications.
+    private void CompleteWrite(Rule rule, AppConfig cfg, DomainGroup dgroup, DomainEntry dentry, string chosenValue, string? chosenSourceId, int chosenIndex,
+        string signature, bool ok, string msg)
+    {
         _log.Log(ok ? LogLevel.Update : LogLevel.Error, $"rule:{RuleDesc(rule, cfg)}",
             $"{dentry.Type} {dentry.Hostname} -> {chosenValue} (src#{chosenIndex}) : {msg}");
 
@@ -440,6 +683,7 @@ public class UpdaterService : BackgroundService
         {
             r.LastRun = DateTime.UtcNow;
             r.LastResult = ok ? "ok: " + msg : "err: " + msg;
+            r.LastError = ok ? null : ProviderError(dgroup.Kind, msg);
             // advance the signature only on success, so a failed write is retried next cycle instead of being masked
             if (ok)
             {
@@ -453,7 +697,7 @@ public class UpdaterService : BackgroundService
         });
 
         var record = $"{dentry.Hostname} ({dentry.Type})";
-        var source = _resolver.Find(cfg, chosenSourceId) is { } s ? $"{s.Group.Name} · {s.Entry.Label}" : null;
+        var source = chosenSourceId != null && _resolver.Find(cfg, chosenSourceId) is { } s ? $"{s.Group.Name} · {s.Entry.Label}" : null;
         var wasFailing = rule.LastResult is "no source" || (rule.LastResult?.StartsWith("err", StringComparison.OrdinalIgnoreCase) ?? false);
         if (ok)
         {
@@ -471,6 +715,166 @@ public class UpdaterService : BackgroundService
                 $"{record} could not be set to {chosenValue}: {msg}. Matddns keeps trying.", dentry.Hostname, dentry.Type.ToString(), chosenValue, null, source));
         }
     }
+
+    // ---- Netcup legacy: one session per zone
+
+    private async Task RunNetcupBatchAsync(NetcupBatch b, AppConfig cfg, CancellationToken ct)
+    {
+        var writes = b.Jobs.Select(j => new NetcupWrite(j.Host, j.Entry.Type.ToString(), j.Value, j.Group.Netcup?.AllowDynamic == true)).ToList();
+        var removals = b.Deletes.Select(d => new NetcupRemoval(d.RecordId, d.Host, d.Type.ToString())).ToList();
+
+        NetcupZoneResult result;
+        try { result = await _writer.Netcup.SyncZoneAsync(b.Account, b.Zone, writes, removals, b.Check, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } // stopping: nothing failed
+        catch (Exception ex)
+        {
+            var error = $"Netcup: {ex.Message}";
+            result = new NetcupZoneResult(error, writes.Select(_ => new NetcupWriteResult(false, error)).ToList(),
+                removals.Select(_ => new NetcupRemovalResult(false, error)).ToList(), null, false);
+        }
+
+        // the check counts when Netcup answered for the zone; after a failure (no answer, a login refused) it is tried again in a few minutes, not every pass
+        if (b.Check || result.ZoneRead)
+            _zoneChecked[b.Key] = result.Error == null || result.ZoneRead ? Clock() : Clock() - ZoneCheckInterval + ZoneCheckRetry;
+        if (result.ZoneRead) SaveZoneTtl(b, result.Ttl);
+        if (result.Error != null) _log.Log(LogLevel.Error, $"netcup:{b.Zone}", result.Error);
+
+        for (var i = 0; i < b.Jobs.Count; i++) CompleteNetcupJob(b, b.Jobs[i], result.Writes[i], cfg);
+        for (var i = 0; i < b.Deletes.Count; i++) CompleteDelete(b.Deletes[i], result.Removals[i]);
+    }
+
+    private void CompleteNetcupJob(NetcupBatch b, NetcupJob job, NetcupWriteResult res, AppConfig cfg)
+    {
+        if (res.Ok && res.CreatedId is { } created) RememberCreated(b, job, created);
+
+        if (!job.VerifyOnly)
+        {
+            CompleteWrite(job.Rule, cfg, job.Group, job.Entry, job.Value, job.SourceId, job.Index, job.Signature, res.Ok, res.Message);
+            return;
+        }
+
+        if (res.Ok && !res.Changed) return; // the provider has what the rule wants
+        var desc = RuleDesc(job.Rule, cfg);
+        if (res.Ok)
+        {
+            // changed (or deleted) at the provider by hand: written again
+            _log.Log(LogLevel.Update, $"rule:{desc}", $"{job.Entry.Type} {job.Entry.Hostname} was changed at Netcup; written again: {res.Message}");
+            MutateRule(job.Rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastResult = $"ok: {res.Message} (it was changed at Netcup)"; r.LastError = null; r.FailCount = 0; });
+            return;
+        }
+
+        // the check failed: the rule is evaluated again after the back-off (no signature), so it writes its value once Netcup works again
+        _log.Log(LogLevel.Error, $"rule:{desc}", $"check of {job.Entry.Hostname} ({job.Entry.Type}) at Netcup: {res.Message}");
+        MutateRule(job.Rule.Id, r =>
+        {
+            r.LastRun = DateTime.UtcNow; r.LastResult = "err: " + res.Message; r.LastError = res.Message; r.FailCount++; r.LastSourceSignature = null;
+        });
+        if (job.Rule.FailCount == 0)
+            _notify.Notify(new Notification(NotificationKind.Failure, $"{job.Entry.Hostname} ({job.Entry.Type}) could not be checked",
+                $"{job.Entry.Hostname} ({job.Entry.Type}) could not be compared with Netcup: {res.Message}. Matddns keeps trying.",
+                job.Entry.Hostname, job.Entry.Type.ToString(), job.Value));
+    }
+
+    // A record Matddns created: the entry remembers its id, so it is deleted at the provider when the entry leaves its group.
+    // When the entry left while it was written, the new record is deleted right away.
+    private void RememberCreated(NetcupBatch b, NetcupJob job, string recordId) =>
+        _config.Mutate(c =>
+        {
+            var group = c.Domains.FirstOrDefault(g => g.Id == job.Group.Id && g.Kind == DomainKind.Netcup);
+            var entry = group?.Entries.FirstOrDefault(e => e.Id == job.Entry.Id);
+            if (entry != null && entry.Type == job.Entry.Type && RecordWriter.ZoneAndHost(entry) is var (zone, host)
+                && zone.Equals(b.Zone, StringComparison.OrdinalIgnoreCase) && host.Equals(job.Host, StringComparison.OrdinalIgnoreCase))
+            {
+                entry.ProviderRecordId = recordId;
+                entry.CreatedByMatddns = true;
+                return;
+            }
+            OwnedRecords.Queue(c, new OwnedRecords.Owned(job.Group.Id, job.Group.Name, b.Account, job.Entry.Id, job.Entry.Hostname, job.Entry.Type, b.Zone, job.Host, recordId));
+        });
+
+    // The records waiting to be deleted join the session of their zone; one an entry wants again is taken over by that entry instead.
+    private void QueueDeletes(AppConfig cfg, Func<NetcupSettings, string, NetcupBatch> batch, DateTime now)
+    {
+        foreach (var p in cfg.PendingDeletes)
+        {
+            if (p.Kind != DomainKind.Netcup) continue;
+            if (p.NextTry is { } next && next > now) continue;
+            var account = cfg.Domains.FirstOrDefault(g => g.Id == p.GroupId && g.Kind == DomainKind.Netcup)?.Netcup ?? p.Netcup;
+            if (account == null)
+            {
+                DropDelete(p.Id);
+                _log.Log(LogLevel.Warn, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) cannot be deleted: no account is known for it");
+                continue;
+            }
+
+            var heir = cfg.Domains
+                .Where(g => g.Kind == DomainKind.Netcup && g.Netcup != null && NetcupClient.SameAccount(g.Netcup, account))
+                .SelectMany(g => g.Entries.Select(e => (Group: g, Entry: e)))
+                .FirstOrDefault(x => x.Entry.Type == p.Type && RecordWriter.ZoneAndHost(x.Entry) is var (zone, host)
+                    && zone.Equals(p.Zone, StringComparison.OrdinalIgnoreCase) && host.Equals(p.Host, StringComparison.OrdinalIgnoreCase));
+            if (heir.Entry != null)
+            {
+                _config.Mutate(c =>
+                {
+                    c.PendingDeletes.RemoveAll(x => x.Id == p.Id);
+                    var entry = c.Domains.FirstOrDefault(g => g.Id == heir.Group.Id)?.Entries.FirstOrDefault(e => e.Id == heir.Entry.Id);
+                    if (entry is { ProviderRecordId: null })
+                    {
+                        entry.ProviderRecordId = p.RecordId;
+                        entry.CreatedByMatddns = true;
+                    }
+                });
+                _log.Log(LogLevel.Info, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) is kept: {heir.Entry.Hostname} in '{heir.Group.Name}' wants it");
+                continue;
+            }
+            batch(account, p.Zone).Deletes.Add(p);
+        }
+    }
+
+    private void DropDelete(string id) => _config.Mutate(c => c.PendingDeletes.RemoveAll(x => x.Id == id));
+
+    private void CompleteDelete(PendingRecordDelete p, NetcupRemovalResult res)
+    {
+        if (res.Ok)
+        {
+            DropDelete(p.Id);
+            _log.Log(LogLevel.Info, $"netcup:{p.Zone}", res.Removed
+                ? $"deleted {p.Hostname} ({p.Type}) at Netcup: Matddns had created it and it left the domain group '{p.GroupName}'"
+                : $"{p.Hostname} ({p.Type}) not deleted: {res.Message}");
+            return;
+        }
+
+        var attempts = p.Attempts + 1;
+        if (attempts >= MaxDeleteAttempts)
+        {
+            DropDelete(p.Id);
+            _log.Log(LogLevel.Error, $"netcup:{p.Zone}", $"gave up deleting {p.Hostname} ({p.Type}) at Netcup after {attempts} tries: {res.Message}; delete it in the CCP");
+            return;
+        }
+        _config.Mutate(c =>
+        {
+            if (c.PendingDeletes.FirstOrDefault(x => x.Id == p.Id) is not { } stored) return;
+            stored.Attempts = attempts;
+            stored.LastError = res.Message;
+            stored.NextTry = DateTime.UtcNow + RetryDelay(attempts);
+        });
+        _log.Log(LogLevel.Warn, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) could not be deleted at Netcup: {res.Message}; Matddns tries again");
+    }
+
+    // The TTL of the zone, for every Netcup legacy group of this account that has records in it.
+    private void SaveZoneTtl(NetcupBatch b, int? ttl) =>
+        _config.Mutate(c =>
+        {
+            foreach (var g in c.Domains.Where(g => g.Kind == DomainKind.Netcup && g.Netcup != null && NetcupClient.SameAccount(g.Netcup, b.Account)))
+            {
+                if (!g.Entries.Any(e => RecordWriter.ZoneAndHost(e).zone.Equals(b.Zone, StringComparison.OrdinalIgnoreCase))) continue;
+                g.Zones ??= new();
+                var zone = g.Zones.FirstOrDefault(z => z.Name.Equals(b.Zone, StringComparison.OrdinalIgnoreCase));
+                if (zone == null) g.Zones.Add(zone = new ZoneInfo { Name = b.Zone.ToLowerInvariant() });
+                zone.Ttl = ttl;
+                zone.ReadAt = DateTime.UtcNow;
+            }
+        });
 
     // First source in failover order that has an address for the record type and passes all enabled reachability checks.
     private async Task<(string Value, string SourceId, int Index)?> ChooseSourceAsync(Rule rule, AppConfig cfg, DomainEntry target, CancellationToken ct)

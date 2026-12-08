@@ -19,8 +19,7 @@ public sealed class MatddnsPlatform(
     ConfigService config,
     UpdaterService updater,
     LogService log,
-    NotificationService notifications,
-    IHostApplicationLifetime lifetime)
+    NotificationService notifications)
     : IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth
 {
     /// <summary>The id of Matddns in the platform (MatDesign AppRegistry.cs) and the default client id in MatIdentity.</summary>
@@ -380,13 +379,8 @@ public sealed class MatddnsPlatform(
 
         // A pass asks the sources and writes the DNS records: that can take longer than a caller waits. Started here, the result shows in /api/state.
         log.Log(LogLevel.Info, "api", $"update now (platform API, {call.Caller})");
-        var stopping = lifetime.ApplicationStopping;
-        _ = Task.Run(async () =>
-        {
-            try { await updater.RunNowAsync(stopping); }
-            catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
-            catch (Exception ex) { log.Log(LogLevel.Error, "api", $"update now: {ex.Message}"); }
-        }, CancellationToken.None);
+        // In the background and never twice at once (like POST /api/v1/run); only the app stopping ends it.
+        updater.RequestRun();
 
         return Task.FromResult<MatActionResult?>(new MatActionResult(true, call.T(
             "Gestartet: alle Quellen und DNS-Einträge werden jetzt geprüft.", "Started: every source and DNS record is checked now.")));

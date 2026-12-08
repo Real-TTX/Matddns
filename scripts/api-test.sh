@@ -76,7 +76,9 @@ echo "== status"
 req GET /api/v1/status
 expect_status "status" 200
 expect_contains "status app" '"app":"matddns"'
-expect_contains "status apiVersion" '"apiVersion":1'
+expect_contains "status apiVersion" '"apiVersion":2'
+expect_contains "status running" '"running":'
+expect_contains "status lastPassAt" '"lastPassAt":'
 expect_contains "status version" '"version":'
 expect_contains "status counts" '"counts":{"sources":'
 N_SRC="$(count_of sources)"; N_DOM="$(count_of domains)"; N_RUL="$(count_of rules)"
@@ -180,8 +182,8 @@ req GET /api/v1/rules; expect_contains "rule 1 is untouched" "\"id\":\"$R1\""; e
 
 echo "== run now"
 req POST /api/v1/run
-expect_status "run" 200
-expect_contains "run answers ok" '{"ok":true}'
+expect_status "run answers at once, the pass runs in the background" 202
+expect_contains "run says a pass runs" '"running":true'
 
 # ---------------------------------------------------------------- cleanup
 echo "== cleanup"

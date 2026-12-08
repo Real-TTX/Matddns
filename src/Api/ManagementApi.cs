@@ -20,7 +20,7 @@ namespace Matddns.Api;
 /// </summary>
 public static class ManagementApi
 {
-    public const int ApiVersion = 1;
+    public const int ApiVersion = 2;
 
     private const string DefaultFritzboxUrl = "http://fritz.box:49000"; // as the UI
 
@@ -58,10 +58,11 @@ public static class ManagementApi
             }
         });
 
-        api.MapGet("/status", (ConfigService config) =>
+        api.MapGet("/status", (ConfigService config, UpdaterService updater) =>
         {
             var counts = config.Read(c => new { sources = c.Sources.Count, domains = c.Domains.Count, rules = c.Rules.Count(r => !r.Dynamic) });
-            return Results.Json(new { ok = true, app = "matddns", version = BuildInfo.Version, apiVersion = ApiVersion, counts });
+            // apiVersion 2: running (a pass runs now) and lastPassAt (when the last one ended, UTC)
+            return Results.Json(new { ok = true, app = "matddns", version = BuildInfo.Version, apiVersion = ApiVersion, running = updater.Running, lastPassAt = updater.LastPassAt, counts });
         });
 
         // sources
@@ -97,12 +98,13 @@ public static class ManagementApi
         api.MapDelete("/rules/{id}", (string id, ConfigService config, LogService log) =>
             Deleted(log, "rule", config.Transact(c => DeleteRule(c, id))));
 
-        // evaluate now, like the periodic check
-        api.MapPost("/run", async (HttpContext ctx, UpdaterService updater, LogService log) =>
+        // evaluate now, like the periodic check (apiVersion 2): 202 at once, the pass runs in the background, detached from this request,
+        // and never twice at the same time; the caller reads the result from GET /rules (lastRun, lastResult, lastError)
+        api.MapPost("/run", (UpdaterService updater, LogService log) =>
         {
-            await updater.RunNowAsync(ctx.RequestAborted);
-            log.Log(LogLevel.Debug, "api", "run: evaluated all rules");
-            return Results.Json(new { ok = true });
+            var run = updater.RequestRun();
+            log.Log(LogLevel.Debug, "api", run.Started ? "run: a pass started" : "run: a pass runs already; one more follows it");
+            return Results.Json(new { started = run.Started, running = run.Running }, statusCode: StatusCodes.Status202Accepted);
         });
 
         // anything else below /api/v1 (after the key check) is a JSON 404 rather than a redirect to the login page
@@ -489,6 +491,22 @@ public static class ManagementApi
             DomainKind.Matddns => Has(g.Matddns?.BaseUrl) && Has(g.Matddns?.Token),
             _ => false
         };
+
+        // apiVersion 2, Netcup legacy: the TTL of each zone of the group (infoDnsZone, read at most once an hour; null = not read yet)
+        o.Remove("zones");
+        if (g.Kind == DomainKind.Netcup)
+        {
+            var zones = new JsonArray();
+            int? longest = null;
+            foreach (var name in g.Entries.Select(e => RecordWriter.ZoneAndHost(e).zone.ToLowerInvariant()).Distinct())
+            {
+                var info = g.Zones?.FirstOrDefault(z => z.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                zones.Add(new JsonObject { ["name"] = name, ["ttl"] = info?.Ttl, ["readAt"] = info?.ReadAt });
+                if (info?.Ttl is { } ttl && ttl > (longest ?? -1)) longest = ttl;
+            }
+            o["zones"] = zones;
+            o["zoneTtl"] = longest; // the longest TTL of its zones (a group with one zone: that zone's)
+        }
         return o;
     }
 
@@ -697,6 +715,7 @@ public static class ManagementApi
     {
         var o = (JsonObject)JsonSerializer.SerializeToNode(r, Json)!;
         o["managedBy"] = r.ManagedBy;
+        o["lastError"] = r.LastError; // apiVersion 2: the plain reason of the last failure, null after a success
         return o;
     }
 

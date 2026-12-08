@@ -24,6 +24,9 @@ public class RecordWriter
         _matddns = matddns;
     }
 
+    /// <summary>The Netcup legacy client: the updater writes a whole zone in one session through it.</summary>
+    public NetcupClient Netcup => _netcup;
+
     /// <summary>Whether a dynamic receiver can create records in a group of <paramref name="kind"/>: the zone-based APIs.</summary>
     public static bool CanCreate(DomainKind kind) => kind is DomainKind.Netcup or DomainKind.NetcupCloud or DomainKind.Cloudflare or DomainKind.Hetzner or DomainKind.GoDaddy;
 
@@ -91,7 +94,7 @@ public class RecordWriter
     }
 
     // Zone + relative record name for zone-based APIs. Prefers the explicit Domain/RecordName, else derives from the FQDN.
-    private static (string zone, string host) ZoneAndHost(DomainEntry de)
+    internal static (string zone, string host) ZoneAndHost(DomainEntry de)
     {
         if (!string.IsNullOrWhiteSpace(de.Domain))
             return (de.Domain!, string.IsNullOrWhiteSpace(de.RecordName) ? "@" : de.RecordName!);

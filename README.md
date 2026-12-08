@@ -254,7 +254,7 @@ There are three building blocks.
 
 | Kind | What it provides |
 |------|------------------|
-| Public IP | the container's own outbound IPv4/IPv6 |
+| Public IP | the container's own outbound IPv4/IPv6; a lookup that finds nothing keeps the last address (marked as an error) until three in a row failed |
 | UniFi | one entry per WAN read from a local UDM/UGW (name, IPv4, global IPv6), incl. LTE failover |
 | UniFi Cloud | gateways read from the UniFi Site Manager cloud API – one key, pick the gateways |
 | FRITZ!Box | the WAN IPv4/IPv6 over TR-064 (locally via `fritz.box`, or via MyFRITZ!) |
@@ -272,7 +272,7 @@ is never pushed to DNS.
 |------|--------|
 | DynDNS | any provider via an update URL with `{ipv4}`, `{ipv6}`, `{hostname}` (or `{host}` and `{domain}` apart), `{user}`, `{password}` placeholders (empty ones are dropped, so one URL covers A and AAAA); presets prefill the URL |
 | Netcup | the new netcup CloudDNS REST API (`api.netcup.com/v1`; a single Bearer key from the CCP: Master Data → API → API Keys) |
-| Netcup legacy | the old netcup CCP API (`ccp.netcup.net`; customer number + API key + API password) for zones still on the legacy backend |
+| Netcup legacy | the old netcup CCP API (`ccp.netcup.net`; customer number + API key + API password) for zones still on the legacy backend | One session per zone and pass (login, the records, one update with every change, logout; none when nothing changed); every record with the name and type gets the value, duplicates too; once an hour the zone is compared with what the rules keep (a record changed by hand is written again) and its TTL is read (shown, never changed). A record Matddns created itself is deleted again when its entry leaves the group (removed, its type changed, the group deleted); one it did not create never is |
 | Cloudflare | the Cloudflare API (API token with Zone.DNS edit) |
 | Hetzner DNS | the DNS API of the Hetzner Cloud: a Cloud API token (read & write) of the project that holds the zone; tokens of the retired DNS Console do not work. A record set must hold exactly one record, the TTL is set to 60 s |
 | GoDaddy | the GoDaddy DNS API (API key + secret) |
@@ -306,7 +306,7 @@ A source counts as reachable only when its current IP passes the rule's validati
 | Ping | ICMP echo to the source IP (needs the `ping_group_range` sysctl shown above) |
 | TCP port | a TCP connect to `IP:port` succeeds (no special privileges) |
 
-A failed update is retried with a growing wait: 30 s after the first failure, then doubled each time up to 30 minutes (the rule page shows the next try). Saving the rule or its domain group, *Run now* and `POST /api/v1/run` start again at once or at the shortest wait.
+A failed update is retried with a growing wait: 30 s after the first failure, then doubled each time up to 30 minutes (the rule page shows the next try). Saving the rule or its domain group, *Run now* and `POST /api/v1/run` start again at once or at the shortest wait. A pass that is cancelled (the app stops) counts as no failure.
 
 ## Notifications
 
@@ -410,11 +410,11 @@ camelCase as `config.json`; errors are `{"error": "..."}` with `400` (invalid in
 
 | Method and path | What it does |
 |---|---|
-| `GET /api/v1/status` | `{"ok":true,"app":"matddns","version":"<footer version>","apiVersion":1,"counts":{"sources":n,"domains":n,"rules":n}}` |
+| `GET /api/v1/status` | `{"ok":true,"app":"matddns","version":"<footer version>","apiVersion":2,"running":false,"lastPassAt":"<UTC>"|null,"counts":{"sources":n,"domains":n,"rules":n}}`: `running` while a pass runs, `lastPassAt` when the last one ended |
 | `GET /api/v1/sources` · `POST /api/v1/sources` · `DELETE /api/v1/sources/{id}` | list · upsert · delete a source |
 | `GET /api/v1/domains` · `POST /api/v1/domains` · `DELETE /api/v1/domains/{id}` | list · upsert · delete a domain group |
 | `GET /api/v1/rules` · `POST /api/v1/rules` · `DELETE /api/v1/rules/{id}` | list · upsert · delete a rule |
-| `POST /api/v1/run` | evaluate all rules now, like the periodic check; answers `{"ok":true}` |
+| `POST /api/v1/run` | evaluate all rules now, like the periodic check; answers **`202`** `{"started":true|false,"running":true}` at once (see *Effect*) |
 
 `DELETE` answers `204` (`404` if the id does not exist). Ids are the 32-character hex ids of `config.json`; every answer carries them.
 
@@ -454,6 +454,12 @@ stored value; send it to change it. Unknown properties are ignored, so an object
 - Records follow the UI: `hostname` is a valid FQDN; Netcup (both), Cloudflare, Hetzner and GoDaddy are zone-based and also store the zone
   (`domain`) and record name (`recordName`), derived from the hostname unless you send them (send `domain` for zones such as
   `example.co.uk`); DynDNS and Matddns-peer groups store just the FQDN and cannot have `CNAME` records.
+- A Netcup-legacy group (`kind: "Netcup"`) also answers `zones: [{name, ttl, readAt}]` (one per zone of its records) and `zoneTtl` (the
+  longest of them): the TTL of the zone in seconds as Netcup's `infoDnsZone` gives it, read during a pass at most once an hour, `null`
+  until it was read. Matddns never changes it; a TTL above 3600 means a new address takes that long to reach every resolver.
+- A record Matddns created at Netcup legacy itself carries `providerRecordId` and `createdByMatddns: true`. When such a record leaves its
+  group (left out of `entries`, its type changed, the group deleted) Matddns deletes it at Netcup in the next pass (`deleterecord`
+  with its id); a record it did not create is never deleted. Records of the other providers are not deleted at the provider.
 
 **Rules** (`enabled`, `onChange`, `intervalSeconds`, `validatePing`, `validateTcp`, `validationPort`, `domainGroupId`,
 `domainEntryId`, `sourceEntryIdsInOrder`, `cnameTargets`, `managedBy`):
@@ -463,11 +469,18 @@ stored value; send it to change it. Unknown properties are ignored, so an object
 - `intervalSeconds` is `0` (off) or at least 15, `validationPort` 1-65535. As in the UI, ping/TCP validation forces a re-check
   interval (60 s if none is set) and at least one trigger always stays on.
 - The dynamic (pattern) rules of the UI are not part of the API.
+- The state of the last run is read-only: `lastRun`, `lastResult` (`ok: …`, `err: …`, `no source`, `target missing`), `lastValue`,
+  `lastChange`, `failCount` and `lastError`: the plain reason of the last failure (e.g. `Netcup: login failed (wrong customer number,
+  API key or API password)`, `Netcup: the zone example.org is not in this account`), `null` after a success.
 
 **Effect.** Every write is validated completely first (an invalid request changes nothing), then saved atomically like a UI change.
 The background updater reads the configuration every 15 seconds, so a change takes effect without a restart within that time;
 `POST /api/v1/run` does it right now (it refreshes the sources and evaluates every enabled rule, ignoring the error back-off; a
-record whose value did not change is not written again).
+record whose value did not change is not written again). It answers `202` at once and the pass runs in the background, detached
+from the request: a caller that gives up cancels nothing. Passes never overlap: while one runs the answer is
+`{"started":false,"running":true}` and one more pass follows it, so a change sent before is evaluated too. To see the outcome, read
+`GET /api/v1/rules` until `lastRun` of your rules is later than the moment you asked (`running` and `lastPassAt` of `/status` help).
+A pass cancelled because the app stops is not counted as a failure of any rule.
 
 **`managedBy`.** Sources, domain groups and rules take an optional string `managedBy` (Mattiverse sends `"mattiverse"`). It is stored
 in `config.json`, returned by the API (`null` when unset; `""` clears it) and shown in the lists and on the edit pages as a
@@ -550,7 +563,7 @@ The key is `X-Api-Key: <MAT_API_KEY>` (without `MAT_API_KEY` the engine key `MAT
   of *System*), and the notifications (when, e-mail, webhook; the SMTP password and the webhook URL as secrets, never sent back): the
   same values in `config.json`. A change is written to the log with who made it. With MatSMTP the mail server fields are `fixed`
   (a change is `400`).
-- **Actions:** *Update now* (`runNow`: one pass over all sources and rules, like `POST /api/v1/run`; started and answered right away),
+- **Actions:** *Update now* (`runNow`: one pass over all sources and rules, like `POST /api/v1/run`; started in the background and answered right away, never two at once),
   and links to Matddns, the sources, the log, the system settings and the notifications.
 - Matddns has no roles (every account may do everything), so the definition names none.
 
