@@ -77,6 +77,7 @@ public class ConfigService
             // written before schema versioning deserializes to SchemaVersion 0 and is migrated up.
             if (!loaded) _config.SchemaVersion = CurrentSchemaVersion;
 
+            _config.PendingDeletes ??= new();
             var changed = RunMigrations(_config);
 
             // migrate the legacy single Auth account into the Users list
@@ -168,7 +169,11 @@ public class ConfigService
     {
         lock (_lock)
         {
+            var owned = OwnedRecords.Of(_config);
+            var targets = RuleTargets.Of(_config);
             mutator(_config);
+            OwnedRecords.TrackLeft(owned, _config);
+            RuleTargets.ResetChanged(targets, _config); // a rule whose record or account changed writes again
             SaveInternal();
         }
     }
@@ -185,7 +190,11 @@ public class ConfigService
             var snapshot = CloneFrom(_config);
             try
             {
+                var owned = OwnedRecords.Of(_config);
+                var targets = RuleTargets.Of(_config);
                 var result = change(_config);
+                OwnedRecords.TrackLeft(owned, _config);
+                RuleTargets.ResetChanged(targets, _config);
                 SaveInternal();
                 return result;
             }
@@ -208,6 +217,7 @@ public class ConfigService
             var copy = CloneFrom(_config);
             copy.Users = new();
             copy.Auth = new AuthSection { PasswordHash = "" };
+            copy.PendingDeletes = new(); // work of this instance, not configuration
             return JsonSerializer.Serialize(copy, JsonOpts);
         }
     }
@@ -242,6 +252,7 @@ public class ConfigService
         {
             r.LastRun = null;
             r.LastResult = null;
+            r.LastError = null;
             r.LastSourceSignature = null;
             r.FailCount = 0;
         }
@@ -249,10 +260,12 @@ public class ConfigService
 
         lock (_lock)
         {
+            var owned = OwnedRecords.Of(_config);
             _config.Sources = incoming.Sources;
             _config.Domains = incoming.Domains;
             _config.Rules = incoming.Rules;
             _config.Settings = incoming.Settings;
+            OwnedRecords.TrackLeft(owned, _config); // a record Matddns created whose entry is not in the import is deleted at the provider
             SaveInternal();
         }
         return new ImportResult(incoming.Sources.Count, incoming.Domains.Count, incoming.Rules.Count);

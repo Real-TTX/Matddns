@@ -67,6 +67,10 @@ public class Rule
     public string DynamicBaseFqdn => string.IsNullOrWhiteSpace(DynamicPrefix) ? DynamicZone : $"{DynamicPrefix.Trim('.')}.{DynamicZone}";
     public DateTime? LastRun { get; set; }
     public string? LastResult { get; set; }
+
+    /// <summary>The plain reason of the last failure (e.g. "Netcup: the zone example.org is not in this account"); null after a success (then not written).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastError { get; set; }
     public string? LastUsedSourceId { get; set; }
     public string? LastValue { get; set; }
     public DateTime? LastChange { get; set; }            // when the value was last actually set

@@ -9,6 +9,31 @@ public class AppConfig
     public List<SourceGroup> Sources { get; set; } = new();
     public List<DomainGroup> Domains { get; set; } = new();
     public List<Rule> Rules { get; set; } = new();
+
+    /// <summary>
+    /// Records Matddns created at a provider whose entry left its group (removed, its type changed, the group deleted): the updater deletes them
+    /// at the provider and drops them here (see <c>OwnedRecords</c>). Never one Matddns did not create.
+    /// </summary>
+    public List<PendingRecordDelete> PendingDeletes { get; set; } = new();
+}
+
+/// <summary>A record Matddns created at the provider and has to delete there, with what it needs to do so after its group is gone.</summary>
+public class PendingRecordDelete
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public DomainKind Kind { get; set; } = DomainKind.Netcup;
+    public string GroupId { get; set; } = "";
+    public string GroupName { get; set; } = "";
+    public string Hostname { get; set; } = "";   // the FQDN, for the log
+    public string Zone { get; set; } = "";
+    public string Host { get; set; } = "";       // the record name in the zone (@, www, home)
+    public DnsRecordType Type { get; set; } = DnsRecordType.A;
+    public string RecordId { get; set; } = "";   // the provider's id of the record
+    public NetcupSettings? Netcup { get; set; }  // the credentials of the group when the entry left it (used once the group is gone)
+    public DateTime Since { get; set; } = DateTime.UtcNow;
+    public int Attempts { get; set; }
+    public DateTime? NextTry { get; set; }       // not before (an entry that is gone: an hour after it left, then the back-off); null = the next pass
+    public string? LastError { get; set; }
 }
 
 public class UserAccount

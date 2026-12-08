@@ -37,14 +37,14 @@ Done after the review: mail through MatSMTP, notifications for sources, a limit 
 | Several IP detection methods with fallback | has | 3 IPv4 / 2 IPv6 echo services, UniFi, FRITZ!Box, DNS, push, peer; failover order per rule with ping/TCP check |
 | Per-record status | has | Rules list, rule page, dashboard, `/api/state` |
 | History of IP changes | **done** | `history.jsonl` (value, before, source), rule and dynamic-rule pages, dashboard |
-| Update only on change | has | Same value and source = no write; no drift check against the live DNS (see plan) |
+| Update only on change | has | Same value and source = no write; Netcup legacy: one session per zone and pass, nothing sent when nothing changed |
 | Retry / backoff | **done** | 30 s doubling to 30 min per rule, next try shown, reset on save |
 | Notifications | **done** | E-mail (own SMTP or MatSMTP), webhook JSON / ntfy / Gotify; change, failure, recovery of records and of sources |
 | Web UI with the state of every record | has | |
 | Health endpoint | has | `/healthz`, `/api/health` (+ `?strict=1`), platform contract |
 | Config import / export | **done** | System → Backup |
 | Dynamic hostnames (one token, many records) | **done (extended)** | Was Netcup only; now every zone-based provider |
-| Drift check (compare with what DNS answers) | missing | |
+| Drift check (compare with what DNS answers) | partly | Netcup legacy: once an hour per zone the records are compared with what the rules keep and written again when changed by hand; the other providers not yet |
 | Notifications for sources (a WAN down) | **done** | Once at the first failure of a source entry, once on its recovery |
 | Shoutrrr-style targets (Telegram, Discord, Pushover …) | partly | Reachable through the JSON webhook or ntfy/Gotify relays |
 
@@ -57,12 +57,14 @@ Done after the review: mail through MatSMTP, notifications for sources, a limit 
 | Notifications for sources | A polled source entry that starts failing sends one `source-failure`, its recovery one `source-recovery` (same channels; switch *A source fails*, `notifyOnSource`) |
 | Wrong keys | `/api/v1` and `/api/state`, `/api/configure`, `/api/actions`: after 10 `401` per address and minute the address gets `429` (`Retry-After`) for the rest of the minute; a valid key or token is never limited; the pinned answers are unchanged |
 | Screenshots | All of `docs/images` taken again (dashboard without the Domains table, rule page, phone), plus `history.png` and `notifications.png` |
+| Netcup legacy for an own domain (December 2026) | One session per zone (login, `infoDnsRecords`, one `updateDnsRecords`, logout) instead of one per record; duplicates of a record get the value while they all hold one; hourly check of the zone (records changed by hand written again, the TTL read with `infoDnsZone` and shown as `zones`/`zoneTtl`, never changed); records Matddns created are deleted at Netcup when their entry leaves the group (`OwnedRecords`, `pendingDeletes`), never others; a plain `lastError` per rule; the public IP survives two failed lookups. `POST /api/v1/run` answers `202` and runs the pass in the background, never twice at once, a cancelled pass is no failure (apiVersion 2). Tests: `NetcupRobustTests`, `NetcupApiTests` |
+| Review of the Netcup work (December 2026) | A record whose entry is gone is deleted only after an hour (`OwnedRecords.Grace`); an entry with its zone, name and type in a Netcup group of the same customer (legacy, any API key) or of the CloudDNS API takes it back meanwhile. The deletes go first in an update, and an update Netcup refuses is sent again change by change in the same session. A success of `infoDnsRecords` without a list of records is an error (only 5029 for a zone that is there is an empty zone), so no record of the owner is taken for one Matddns created. A round-robin set (duplicates with different values) is left alone with a plain `lastError`. A rule whose record or account changed writes again (`RuleTargets`). `/run` answers `requestedAt`, `/status` `lastPassStartedAt`; one pass waits at most, the next that starts takes it. Tests: `NetcupReviewTests` |
 
 ## Plan (what is left)
 
 | Priority | Item | Effort |
 |---|---|---|
-| 1 | Drift check: resolve the record (or ask the provider) every N hours and rewrite when it differs | M |
+| 1 | Drift check for the other providers (Netcup legacy has it): ask the provider every hour and rewrite when it differs | M |
 | 2 | More native APIs where a DynDNS URL is not enough: DigitalOcean, Porkbun, deSEC token API, IONOS, Gandi | M each |
 | 3 | History as a chart per record (changes per day) | M |
 
