@@ -79,6 +79,7 @@ expect_contains "status app" '"app":"matddns"'
 expect_contains "status apiVersion" '"apiVersion":2'
 expect_contains "status running" '"running":'
 expect_contains "status lastPassAt" '"lastPassAt":'
+expect_contains "status lastPassStartedAt" '"lastPassStartedAt":'
 expect_contains "status version" '"version":'
 expect_contains "status counts" '"counts":{"sources":'
 N_SRC="$(count_of sources)"; N_DOM="$(count_of domains)"; N_RUL="$(count_of rules)"
@@ -184,6 +185,19 @@ echo "== run now"
 req POST /api/v1/run
 expect_status "run answers at once, the pass runs in the background" 202
 expect_contains "run says a pass runs" '"running":true'
+expect_contains "run says when it was asked" '"requestedAt":"'
+# a UTC time of the API with seven digits of the second, so two compare as text ("...:05.1Z" -> "...:05.1000000")
+utc7() { local t="${1%Z}" f=""; [[ "$t" == *.* ]] && { f="${t#*.}"; t="${t%%.*}"; }; f="${f}0000000"; printf '%s.%s' "$t" "${f:0:7}"; }
+REQUESTED_AT="$(printf '%s' "$OUT" | sed -n 's/.*"requestedAt":"\([^"]*\)".*/\1/p')"
+# the caller's way: /run once, then wait (every 3 s, at most 3 min) until the last finished pass started at or after requestedAt
+STARTED_AT=""
+for _ in $(seq 1 60); do
+  req GET /api/v1/status
+  STARTED_AT="$(printf '%s' "$OUT" | sed -n 's/.*"lastPassStartedAt":"\([^"]*\)".*/\1/p')"
+  if [ -n "$STARTED_AT" ] && [ -n "$REQUESTED_AT" ] && ! [[ "$(utc7 "$STARTED_AT")" < "$(utc7 "$REQUESTED_AT")" ]]; then break; fi
+  STARTED_AT=""; sleep 3
+done
+[ -n "$STARTED_AT" ] && ok "a pass started at or after requestedAt ($STARTED_AT >= $REQUESTED_AT)" || fail "no pass started at or after requestedAt $REQUESTED_AT within 3 minutes"
 
 # ---------------------------------------------------------------- cleanup
 echo "== cleanup"

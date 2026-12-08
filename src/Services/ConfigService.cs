@@ -170,8 +170,10 @@ public class ConfigService
         lock (_lock)
         {
             var owned = OwnedRecords.Of(_config);
+            var targets = RuleTargets.Of(_config);
             mutator(_config);
             OwnedRecords.TrackLeft(owned, _config);
+            RuleTargets.ResetChanged(targets, _config); // a rule whose record or account changed writes again
             SaveInternal();
         }
     }
@@ -189,8 +191,10 @@ public class ConfigService
             try
             {
                 var owned = OwnedRecords.Of(_config);
+                var targets = RuleTargets.Of(_config);
                 var result = change(_config);
                 OwnedRecords.TrackLeft(owned, _config);
+                RuleTargets.ResetChanged(targets, _config);
                 SaveInternal();
                 return result;
             }

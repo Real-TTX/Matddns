@@ -272,7 +272,7 @@ is never pushed to DNS.
 |------|--------|
 | DynDNS | any provider via an update URL with `{ipv4}`, `{ipv6}`, `{hostname}` (or `{host}` and `{domain}` apart), `{user}`, `{password}` placeholders (empty ones are dropped, so one URL covers A and AAAA); presets prefill the URL |
 | Netcup | the new netcup CloudDNS REST API (`api.netcup.com/v1`; a single Bearer key from the CCP: Master Data → API → API Keys) |
-| Netcup legacy | the old netcup CCP API (`ccp.netcup.net`; customer number + API key + API password) for zones still on the legacy backend | One session per zone and pass (login, the records, one update with every change, logout; none when nothing changed); every record with the name and type gets the value, duplicates too; once an hour the zone is compared with what the rules keep (a record changed by hand is written again) and its TTL is read (shown, never changed). A record Matddns created itself is deleted again when its entry leaves the group (removed, its type changed, the group deleted); one it did not create never is |
+| Netcup legacy | the old netcup CCP API (`ccp.netcup.net`; customer number + API key + API password) for zones still on the legacy backend | One session per zone and pass (login, the records, one update with every change, the deletes first, logout; none when nothing changed); when Netcup refuses the update, each change is sent again on its own in the same session, so one record it does not take holds up no other; duplicates of a record get the value while they all hold one, a set with different values (round robin) is left alone and the rule says so; an answer without a list of records is an error, never an empty zone; once an hour the zone is compared with what the rules keep (a record changed by hand is written again) and its TTL is read (shown, never changed). A record Matddns created itself is deleted again when its entry leaves the group: an hour after the entry is gone (removed, the group deleted; an entry of the same zone, name and type in a Netcup group of the same customer or of the CloudDNS API takes it back in that hour), in the next pass when the entry wants another record (its type, name or zone changed) or a CNAME takes its name; one it did not create never is |
 | Cloudflare | the Cloudflare API (API token with Zone.DNS edit) |
 | Hetzner DNS | the DNS API of the Hetzner Cloud: a Cloud API token (read & write) of the project that holds the zone; tokens of the retired DNS Console do not work. A record set must hold exactly one record, the TTL is set to 60 s |
 | GoDaddy | the GoDaddy DNS API (API key + secret) |
@@ -410,11 +410,11 @@ camelCase as `config.json`; errors are `{"error": "..."}` with `400` (invalid in
 
 | Method and path | What it does |
 |---|---|
-| `GET /api/v1/status` | `{"ok":true,"app":"matddns","version":"<footer version>","apiVersion":2,"running":false,"lastPassAt":"<UTC>"|null,"counts":{"sources":n,"domains":n,"rules":n}}`: `running` while a pass runs, `lastPassAt` when the last one ended |
+| `GET /api/v1/status` | `{"ok":true,"app":"matddns","version":"<footer version>","apiVersion":2,"running":false,"lastPassAt":"<UTC>"|null,"lastPassStartedAt":"<UTC>"|null,"counts":{"sources":n,"domains":n,"rules":n}}`: `running` while a pass runs, `lastPassAt` when the last one ended, `lastPassStartedAt` when the last pass that has finished started |
 | `GET /api/v1/sources` · `POST /api/v1/sources` · `DELETE /api/v1/sources/{id}` | list · upsert · delete a source |
 | `GET /api/v1/domains` · `POST /api/v1/domains` · `DELETE /api/v1/domains/{id}` | list · upsert · delete a domain group |
 | `GET /api/v1/rules` · `POST /api/v1/rules` · `DELETE /api/v1/rules/{id}` | list · upsert · delete a rule |
-| `POST /api/v1/run` | evaluate all rules now, like the periodic check; answers **`202`** `{"started":true|false,"running":true}` at once (see *Effect*) |
+| `POST /api/v1/run` | evaluate all rules now, like the periodic check; answers **`202`** `{"started":true|false,"running":true,"requestedAt":"<UTC>"}` at once (see *Effect*) |
 
 `DELETE` answers `204` (`404` if the id does not exist). Ids are the 32-character hex ids of `config.json`; every answer carries them.
 
@@ -457,9 +457,13 @@ stored value; send it to change it. Unknown properties are ignored, so an object
 - A Netcup-legacy group (`kind: "Netcup"`) also answers `zones: [{name, ttl, readAt}]` (one per zone of its records) and `zoneTtl` (the
   longest of them): the TTL of the zone in seconds as Netcup's `infoDnsZone` gives it, read during a pass at most once an hour, `null`
   until it was read. Matddns never changes it; a TTL above 3600 means a new address takes that long to reach every resolver.
-- A record Matddns created at Netcup legacy itself carries `providerRecordId` and `createdByMatddns: true`. When such a record leaves its
-  group (left out of `entries`, its type changed, the group deleted) Matddns deletes it at Netcup in the next pass (`deleterecord`
-  with its id); a record it did not create is never deleted. Records of the other providers are not deleted at the provider.
+- A record Matddns created at Netcup legacy itself carries `providerRecordId` and `createdByMatddns: true`. When its entry is gone (left
+  out of `entries`, the group deleted) Matddns deletes it at Netcup (`deleterecord` with its id) only after it stayed away for **1 hour**:
+  an entry with the same zone, name and type that comes in that hour (in a Netcup-legacy group of the same customer number, or a
+  `NetcupCloud` group) takes the record back and nothing is deleted, so a list sent without an app for a moment costs nothing. When the
+  entry is still there but wants another record (its type, name or zone changed), or a CNAME takes the name, the old record goes in the
+  next pass. A record it did not create is never deleted. Records of the other providers are not deleted at the provider.
+- A rule whose record changed (another entry, the record renamed, the group's account changed) loses its last result and writes again.
 
 **Rules** (`enabled`, `onChange`, `intervalSeconds`, `validatePing`, `validateTcp`, `validationPort`, `domainGroupId`,
 `domainEntryId`, `sourceEntryIdsInOrder`, `cnameTargets`, `managedBy`):
@@ -478,8 +482,12 @@ The background updater reads the configuration every 15 seconds, so a change tak
 `POST /api/v1/run` does it right now (it refreshes the sources and evaluates every enabled rule, ignoring the error back-off; a
 record whose value did not change is not written again). It answers `202` at once and the pass runs in the background, detached
 from the request: a caller that gives up cancels nothing. Passes never overlap: while one runs the answer is
-`{"started":false,"running":true}` and one more pass follows it, so a change sent before is evaluated too. To see the outcome, read
-`GET /api/v1/rules` until `lastRun` of your rules is later than the moment you asked (`running` and `lastPassAt` of `/status` help).
+`{"started":false,"running":true,…}` and one more pass follows it, so a change sent before is evaluated too; however often it is asked
+meanwhile, one pass waits at most. `requestedAt` is the UTC time Matddns took the request: a whole pass that starts at or after it is
+guaranteed, and a pass reads the configuration after its start. To see the outcome of a change, post `/run` **once**, poll
+`GET /api/v1/status` (every 3 s, at most 3 minutes) until `lastPassStartedAt` (the start of the last pass that has finished) is at or
+after `requestedAt`, then read `GET /api/v1/rules`; do not post `/run` again while you wait (a disabled rule or one without its record
+never gets a newer `lastRun`).
 A pass cancelled because the app stops is not counted as a failure of any rule.
 
 **`managedBy`.** Sources, domain groups and rules take an optional string `managedBy` (Mattiverse sends `"mattiverse"`). It is stored

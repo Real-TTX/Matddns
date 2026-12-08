@@ -39,6 +39,12 @@ internal sealed class FakeNetcup : HttpMessageHandler
     public List<JsonObject> Updates { get; } = new();
     public Func<string, CancellationToken, Task>? Before { get; set; }
 
+    /// <summary>infoDnsRecords answers success without a list of records (an answer Netcup should not give, but might).</summary>
+    public bool NoRecordList { get; set; }
+
+    /// <summary>A record of an update that Netcup refuses: then the whole update is refused and nothing changes.</summary>
+    public Func<JsonObject, bool>? Refuse { get; set; }
+
     /// <summary>The most sessions that were open at the same time.</summary>
     public int MostOpen { get; private set; }
 
@@ -100,6 +106,7 @@ internal sealed class FakeNetcup : HttpMessageHandler
                         ? Success(new { name = zone, ttl = Ttl[zone].ToString(), serial = "2026120801", refresh = "28800", retry = "7200", expire = "1209600", dnssecstatus = false })
                         : Error(5029, "Can not get DNS zone.", "Domain not found.");
                 case "infoDnsRecords":
+                    if (NoRecordList && Zones.ContainsKey(zone)) return Success(new { });
                     // Netcup answers the same for a zone without records and for one that is not in the account
                     return Zones.TryGetValue(zone, out var list) && list.Count > 0
                         ? Success(Set(list))
@@ -107,16 +114,27 @@ internal sealed class FakeNetcup : HttpMessageHandler
                 case "updateDnsRecords":
                     if (!Zones.TryGetValue(zone, out var records)) return Error(5029, "Can not update records.", "Domain not found.");
                     Updates.Add(p.DeepClone().AsObject());
+                    // applied in the order sent, all or nothing; a CNAME cannot stand beside another record of its name (as in DNS)
+                    var work = records.Select(x => new Record { Id = x.Id, Hostname = x.Hostname, Type = x.Type, Priority = x.Priority, Destination = x.Destination }).ToList();
+                    var nextId = _nextId;
                     foreach (var r in p["dnsrecordset"]!["dnsrecords"]!.AsArray().Select(n => n!.AsObject()))
                     {
+                        if (Refuse?.Invoke(r) == true) return Error(4013, "Validation Error.", $"The record {(string?)r["hostname"]} is not valid.");
                         var id = (string?)r["id"];
-                        var existing = id == null ? null : records.FirstOrDefault(x => x.Id == id);
-                        if (r["deleterecord"]!.GetValue<bool>()) { if (existing != null) records.Remove(existing); continue; }
+                        var existing = id == null ? null : work.FirstOrDefault(x => x.Id == id);
+                        if (r["deleterecord"]!.GetValue<bool>()) { if (existing != null) work.Remove(existing); continue; }
+                        var host = (string)r["hostname"]!;
+                        var type = (string)r["type"]!;
+                        if (work.Any(x => x != existing && x.Hostname == host && (x.Type == "CNAME" || type == "CNAME")))
+                            return Error(4013, "Validation Error.", $"A CNAME record cannot be beside another record of {host}.");
                         if (existing == null)
-                            records.Add(new Record { Id = (_nextId++).ToString(), Hostname = (string)r["hostname"]!, Type = (string)r["type"]!, Priority = (string?)r["priority"] ?? "0", Destination = (string)r["destination"]! });
+                            work.Add(new Record { Id = (nextId++).ToString(), Hostname = host, Type = type, Priority = (string?)r["priority"] ?? "0", Destination = (string)r["destination"]! });
                         else
                             existing.Destination = (string)r["destination"]!;
                     }
+                    _nextId = nextId;
+                    records.Clear();
+                    records.AddRange(work);
                     return Success(Set(records));
                 default:
                     return Error(4001, "Unknown action.", action);
@@ -224,16 +242,16 @@ public class NetcupRobustTests
     }
 
     [Fact]
-    public async Task Every_duplicate_of_a_record_gets_the_value()
+    public async Task Duplicates_with_one_value_all_get_the_new_one()
     {
-        // the first of the two already has the value: the second must not be skipped
-        using var s = new NetcupSetup(Api(("home", "A", NetcupSetup.Ipv4), ("home", "A", "198.51.100.1")));
-        s.Bind("home");
+        using var s = new NetcupSetup(Api(("home", "A", "198.51.100.1"), ("home", "A", "198.51.100.1")));
+        var (_, ruleId) = s.Bind("home");
 
         await s.RunAsync();
 
         Assert.All(s.Api.In("example.org"), r => Assert.Equal(NetcupSetup.Ipv4, r.Destination));
-        Assert.Single(s.Api.Updates);
+        Assert.Equal(2, s.Api.Updates.Single()["dnsrecordset"]!["dnsrecords"]!.AsArray().Count);
+        Assert.Equal($"ok: updated home A -> {NetcupSetup.Ipv4} (2 records)", s.Rule(ruleId).LastResult);
     }
 
     [Fact]
@@ -258,11 +276,12 @@ public class NetcupRobustTests
         Assert.Equal(created.Id, s.Env.Config.Read(c => c.PendingDeletes.Single().RecordId));
 
         s.Api.Actions.Clear();
+        s.Updater.Clock = () => DateTime.UtcNow + OwnedRecords.Grace + TimeSpan.FromMinutes(1); // it stayed away for the hour
         await s.RunAsync();
 
         Assert.DoesNotContain(s.Api.In("example.org"), r => r.Hostname == "home");
         Assert.Contains(s.Api.In("example.org"), r => r.Hostname == "mail"); // never one Matddns did not create
-        Assert.Equal(["login", "infoDnsRecords", "updateDnsRecords", "logout"], s.Api.Actions);
+        Assert.Equal(["login", "infoDnsZone", "infoDnsRecords", "updateDnsRecords", "logout"], s.Api.Actions); // an hour later the zone's check is due too
         var sent = s.Api.Updates.Last()["dnsrecordset"]!["dnsrecords"]!.AsArray().Single()!;
         Assert.True(sent["deleterecord"]!.GetValue<bool>());
         Assert.Equal(created.Id, (string?)sent["id"]);
@@ -280,6 +299,7 @@ public class NetcupRobustTests
 
         s.Env.Config.Mutate(c => { c.Domains.Clear(); c.Rules.Clear(); });
         Assert.Equal(2, s.Env.Config.Read(c => c.PendingDeletes.Count));
+        s.Updater.Clock = () => DateTime.UtcNow + OwnedRecords.Grace + TimeSpan.FromMinutes(1);
         await s.RunAsync();
 
         Assert.Empty(s.Api.In("example.org"));
@@ -484,12 +504,13 @@ public class NetcupRobustTests
         var (_, ruleId) = s.Bind("home");
 
         var first = s.Updater.RequestRun();
-        Assert.Equal(new UpdaterService.RunRequest(true, true), first);
+        Assert.True(first.Started);
+        Assert.True(first.Running);
         await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(s.Updater.Running);
 
-        Assert.Equal(new UpdaterService.RunRequest(false, true), s.Updater.RequestRun());
-        Assert.Equal(new UpdaterService.RunRequest(false, true), s.Updater.RequestRun());
+        Assert.False(s.Updater.RequestRun().Started);
+        Assert.True(s.Updater.RequestRun().Running);
         release.SetResult();
 
         var deadline = DateTime.UtcNow.AddSeconds(10);
@@ -642,6 +663,34 @@ public sealed class NetcupApiTests(MatddnsFactory site) : IClassFixture<MatddnsF
 
             for (var i = 0; i < 100 && (await Json(await api.GetAsync("/api/v1/status"))).GetProperty("running").GetBoolean(); i++) await Task.Delay(40);
             Assert.Equal(JsonValueKind.String, (await Json(await api.GetAsync("/api/v1/status"))).GetProperty("lastPassAt").ValueKind);
+        }
+    }
+
+    [Fact]
+    public async Task Run_answers_requestedAt_and_status_says_when_the_last_finished_pass_started()
+    {
+        var netcup = new FakeNetcup().Zone("example.org", 3600, ("home", "A", "198.51.100.1"));
+        var (api, app) = Start(netcup);
+        using (app)
+        {
+            var (_, ruleId) = await ProvisionAsync(api);
+
+            var run = await Json(await api.PostAsync("/api/v1/run", null));
+            var requestedAt = run.GetProperty("requestedAt").GetDateTime();
+
+            // the caller's way (README): wait until lastPassStartedAt is at or after requestedAt, then read the rules
+            DateTime? startedAt = null;
+            for (var i = 0; i < 250; i++)
+            {
+                var status = await Json(await api.GetAsync("/api/v1/status"));
+                var started = status.GetProperty("lastPassStartedAt");
+                if (started.ValueKind == JsonValueKind.String && started.GetDateTime() >= requestedAt) { startedAt = started.GetDateTime(); break; }
+                await Task.Delay(40);
+            }
+            Assert.NotNull(startedAt);
+            var rule = await RuleAsync(api, ruleId);
+            Assert.StartsWith("ok: updated", rule.GetProperty("lastResult").GetString());
+            Assert.True(rule.GetProperty("lastRun").GetDateTime() >= requestedAt);
         }
     }
 

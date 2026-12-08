@@ -61,8 +61,13 @@ public static class ManagementApi
         api.MapGet("/status", (ConfigService config, UpdaterService updater) =>
         {
             var counts = config.Read(c => new { sources = c.Sources.Count, domains = c.Domains.Count, rules = c.Rules.Count(r => !r.Dynamic) });
-            // apiVersion 2: running (a pass runs now) and lastPassAt (when the last one ended, UTC)
-            return Results.Json(new { ok = true, app = "matddns", version = BuildInfo.Version, apiVersion = ApiVersion, running = updater.Running, lastPassAt = updater.LastPassAt, counts });
+            // apiVersion 2: running (a pass runs now), lastPassAt (when the last one ended, UTC) and lastPassStartedAt (when the last one that has
+            // finished started: at or after the requestedAt of a /run, every change made before that request was evaluated)
+            return Results.Json(new
+            {
+                ok = true, app = "matddns", version = BuildInfo.Version, apiVersion = ApiVersion,
+                running = updater.Running, lastPassAt = updater.LastPassAt, lastPassStartedAt = updater.LastPassStartedAt, counts,
+            });
         });
 
         // sources
@@ -99,12 +104,13 @@ public static class ManagementApi
             Deleted(log, "rule", config.Transact(c => DeleteRule(c, id))));
 
         // evaluate now, like the periodic check (apiVersion 2): 202 at once, the pass runs in the background, detached from this request,
-        // and never twice at the same time; the caller reads the result from GET /rules (lastRun, lastResult, lastError)
+        // and never twice at the same time (one more waits at most); the caller waits until lastPassStartedAt of /status is at or after requestedAt,
+        // then reads the result from GET /rules (lastRun, lastResult, lastError)
         api.MapPost("/run", (UpdaterService updater, LogService log) =>
         {
             var run = updater.RequestRun();
             log.Log(LogLevel.Debug, "api", run.Started ? "run: a pass started" : "run: a pass runs already; one more follows it");
-            return Results.Json(new { started = run.Started, running = run.Running }, statusCode: StatusCodes.Status202Accepted);
+            return Results.Json(new { started = run.Started, running = run.Running, requestedAt = run.RequestedAt }, statusCode: StatusCodes.Status202Accepted);
         });
 
         // anything else below /api/v1 (after the key check) is a JSON 404 rather than a redirect to the login page

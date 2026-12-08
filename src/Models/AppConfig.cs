@@ -32,7 +32,7 @@ public class PendingRecordDelete
     public NetcupSettings? Netcup { get; set; }  // the credentials of the group when the entry left it (used once the group is gone)
     public DateTime Since { get; set; } = DateTime.UtcNow;
     public int Attempts { get; set; }
-    public DateTime? NextTry { get; set; }
+    public DateTime? NextTry { get; set; }       // not before (an entry that is gone: an hour after it left, then the back-off); null = the next pass
     public string? LastError { get; set; }
 }
 

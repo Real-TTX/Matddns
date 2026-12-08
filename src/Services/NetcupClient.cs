@@ -33,7 +33,8 @@ public sealed record NetcupZoneResult(
 /// <summary>
 /// The legacy Netcup CCP API (JSON-RPC on ccp.netcup.net; customer number, API key and API password). One zone is written in one session:
 /// <c>login</c>, <c>infoDnsZone</c> (only when asked: the TTL), <c>infoDnsRecords</c>, one <c>updateDnsRecords</c> with every change of the zone
-/// (none when nothing differs), <c>logout</c>. Every record with the wanted name and type gets the value, duplicates too.
+/// (none when nothing differs; the deletes first, each change again on its own when Netcup refuses them together), <c>logout</c>. Duplicates of a
+/// record get the value while they all hold one; a set with different values (round robin) is left alone.
 /// </summary>
 public class NetcupClient
 {
@@ -122,6 +123,8 @@ public class NetcupClient
     /// <summary>
     /// Brings the records of <paramref name="zone"/> to what <paramref name="writes"/> want and deletes <paramref name="removals"/>, in one session.
     /// With <paramref name="readZone"/> it reads the zone's TTL too (<c>infoDnsZone</c>; nothing of the zone itself is ever changed). Nothing asked: no call at all.
+    /// The deletes go first in the update (a CNAME can then take the place of an A record that goes); when Netcup refuses the update, every
+    /// change is sent again on its own in the same session, so one record Netcup does not take does not hold up the others.
     /// </summary>
     public async Task<NetcupZoneResult> SyncZoneAsync(
         NetcupSettings cfg, string zone, IReadOnlyList<NetcupWrite> writes, IReadOnlyList<NetcupRemoval> removals, bool readZone, CancellationToken ct)
@@ -156,23 +159,29 @@ public class NetcupClient
             if (readZone && await ReadZoneAsync() is { } zoneError) return Failed(zoneError, writes, removals);
 
             var info = await CallAsync(client, "infoDnsRecords", param, ct);
-            List<NetcupRecord> records;
-            if (info.Ok)
-                records = Records(info.Data) ?? [];
-            else
+            var records = info.Ok ? Records(info.Data) : null;
+            if (records == null)
             {
-                if (!zoneRead && await ReadZoneAsync() is { } missing) return Failed(missing, writes, removals);
-                if (info.Transport || info.StatusCode != NoRecordsStatus)
-                    return Failed(info.Transport ? NoAnswer(info) : RateLimited(info) ? TooMany : $"Netcup: the records of {zone} cannot be read ({info.Message})",
-                        writes, removals, ttl);
+                // No list of records. Only Netcup's "no records" (5029) for a zone that is there means an empty zone; anything else (a success
+                // without a list too) is no picture of the zone to build on: read as empty it would create duplicates and take a record of the
+                // owner for one Matddns created.
+                if (info.Transport) return Failed(NoAnswer(info), writes, removals, ttl);
+                if (RateLimited(info)) return Failed(TooMany, writes, removals, ttl);
+                if (!info.Ok && !zoneRead && await ReadZoneAsync() is { } missing) return Failed(missing, writes, removals);
+                if (info.StatusCode != NoRecordsStatus)
+                    return Failed(info.Ok
+                        ? $"Netcup: the records of {zone} cannot be read (the answer has no list of records)"
+                        : $"Netcup: the records of {zone} cannot be read ({info.Message})", writes, removals, ttl);
+                if (!zoneRead && await ReadZoneAsync() is { } gone) return Failed(gone, writes, removals);
                 records = []; // the zone is there and has no records yet
             }
 
-            // ---- what changes
-            var changes = new List<object>();
+            // ---- what changes: one change per write or removal (an update holds every duplicate of the record)
             var writeResults = new NetcupWriteResult?[writes.Count];
-            var creates = new List<int>();
-            var updated = new List<int>();
+            var removalResults = new NetcupRemovalResult?[removals.Count];
+            var deletes = new List<Change>();
+            var updates = new List<Change>();
+            var creates = new List<Change>();
             var planned = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // host|type -> the first write that wants it
             for (var i = 0; i < writes.Count; i++)
             {
@@ -195,25 +204,28 @@ public class NetcupClient
                             $"Netcup: the record {w.Host} {w.Type} does not exist in {zone} (create it at Netcup, or allow Matddns to create records in the domain group)");
                         continue;
                     }
-                    creates.Add(i);
-                    changes.Add(new { hostname = w.Host, type = w.Type, priority = "0", destination = w.Destination, deleterecord = false, state = "yes" });
+                    creates.Add(new Change(ChangeKind.Create, i,
+                        [new { hostname = w.Host, type = w.Type, priority = "0", destination = w.Destination, deleterecord = false, state = "yes" }]));
                     continue;
                 }
 
-                // every record with this name and type gets the value, also a duplicate behind one that already has it
-                var stale = matches.Where(r => r.Destination != w.Destination).ToList();
-                if (stale.Count == 0)
+                // Duplicates are written only while they all hold one value; different values are a set the owner keeps (round robin): left alone.
+                var values = matches.Select(r => r.Destination).Distinct(StringComparer.Ordinal).Count();
+                if (values > 1)
+                {
+                    writeResults[i] = new NetcupWriteResult(false, $"Netcup: several {w.Type} records for {w.Host} with different values; Matddns leaves them");
+                    continue;
+                }
+                if (matches[0].Destination == w.Destination)
                 {
                     writeResults[i] = new NetcupWriteResult(true, $"unchanged ({w.Host} {w.Type} {w.Destination})");
                     continue;
                 }
-                foreach (var r in stale)
-                    changes.Add(new { id = r.Id, hostname = r.Hostname, type = r.Type, priority = r.Priority, destination = w.Destination, deleterecord = false, state = "yes" });
-                updated.Add(i);
+                updates.Add(new Change(ChangeKind.Update, i, matches
+                    .Select(r => (object)new { id = r.Id, hostname = r.Hostname, type = r.Type, priority = r.Priority, destination = w.Destination, deleterecord = false, state = "yes" })
+                    .ToList()));
             }
 
-            var removalResults = new NetcupRemovalResult?[removals.Count];
-            var deleting = new List<int>();
             for (var i = 0; i < removals.Count; i++)
             {
                 var rm = removals[i];
@@ -225,57 +237,90 @@ public class NetcupClient
                 else if (planned.ContainsKey($"{rec.Hostname}|{rec.Type}"))
                     removalResults[i] = new NetcupRemovalResult(true, $"kept: {rec.Hostname} {rec.Type} is still wanted");
                 else
+                    deletes.Add(new Change(ChangeKind.Delete, i,
+                        [new { id = rec.Id, hostname = rec.Hostname, type = rec.Type, priority = rec.Priority, destination = rec.Destination, deleterecord = true, state = "yes" }]));
+            }
+
+            // ---- the deletes first, then the updates and the new records
+            var changes = deletes.Concat(updates).Concat(creates).ToList();
+            var known = records.Select(r => r.Id).ToHashSet(); // a record Matddns created is one whose id was not there before
+
+            async Task<Answer> SendAsync(IEnumerable<Change> part) => await CallAsync(client, "updateDnsRecords", new
+            {
+                domainname = zone,
+                customernumber = cfg.CustomerNumber,
+                apikey = cfg.ApiKey,
+                apisessionid = sid,
+                dnsrecordset = new { dnsrecords = part.SelectMany(c => c.Records).ToList() }
+            }, ct);
+
+            async Task SucceededAsync(IReadOnlyList<Change> done, Answer upd)
+            {
+                List<NetcupRecord>? after = null;
+                foreach (var c in done)
                 {
-                    changes.Add(new { id = rec.Id, hostname = rec.Hostname, type = rec.Type, priority = rec.Priority, destination = rec.Destination, deleterecord = true, state = "yes" });
-                    deleting.Add(i);
+                    switch (c.Kind)
+                    {
+                        case ChangeKind.Delete:
+                            removalResults[c.Index] = new NetcupRemovalResult(true, $"deleted {removals[c.Index].Host} {removals[c.Index].Type}", Removed: true);
+                            break;
+                        case ChangeKind.Update:
+                        {
+                            var w = writes[c.Index];
+                            writeResults[c.Index] = new NetcupWriteResult(true,
+                                $"updated {w.Host} {w.Type} -> {w.Destination}{(c.Records.Count > 1 ? $" ({c.Records.Count} records)" : "")}", Changed: true);
+                            break;
+                        }
+                        case ChangeKind.Create:
+                        {
+                            // The answer lists the records of the zone after the change (else they are read again); the new one has an id that was not there before.
+                            if (after == null)
+                            {
+                                after = Records(upd.Data);
+                                if (after == null || after.Count == 0)
+                                {
+                                    var again = await CallAsync(client, "infoDnsRecords", param, ct);
+                                    after = again.Ok ? Records(again.Data) ?? [] : [];
+                                }
+                            }
+                            var w = writes[c.Index];
+                            var made = after.FirstOrDefault(r => !known.Contains(r.Id) && Same(r.Hostname, w.Host) && Same(r.Type, w.Type) && r.Destination == w.Destination);
+                            if (made != null) known.Add(made.Id);
+                            writeResults[c.Index] = new NetcupWriteResult(true, $"created {w.Host} {w.Type} -> {w.Destination}", Changed: true, CreatedId: made?.Id);
+                            break;
+                        }
+                    }
                 }
             }
 
-            // ---- one update for the whole zone
+            void Fail(Change c, string error)
+            {
+                if (c.Kind == ChangeKind.Delete) removalResults[c.Index] = new NetcupRemovalResult(false, error);
+                else writeResults[c.Index] = new NetcupWriteResult(false, error);
+            }
+
+            static bool Retryable(Answer a) => !a.Transport && !RateLimited(a);
+
+            string Refused(Answer a) => a.Transport ? NoAnswer(a) : RateLimited(a) ? TooMany : $"Netcup: the change was refused ({a.Message})";
+
             if (changes.Count > 0)
             {
-                var upd = await CallAsync(client, "updateDnsRecords", new
-                {
-                    domainname = zone,
-                    customernumber = cfg.CustomerNumber,
-                    apikey = cfg.ApiKey,
-                    apisessionid = sid,
-                    dnsrecordset = new { dnsrecords = changes }
-                }, ct);
-                if (!upd.Ok)
-                {
-                    var error = upd.Transport ? NoAnswer(upd) : RateLimited(upd) ? TooMany : $"Netcup: the change was refused ({upd.Message})";
-                    foreach (var i in updated.Concat(creates)) writeResults[i] = new NetcupWriteResult(false, error);
-                    foreach (var i in deleting) removalResults[i] = new NetcupRemovalResult(false, error);
-                }
+                var upd = await SendAsync(changes);
+                if (upd.Ok) await SucceededAsync(changes, upd);
+                else if (changes.Count == 1 || !Retryable(upd))
+                    foreach (var c in changes) Fail(c, Refused(upd));
                 else
                 {
-                    foreach (var i in updated)
+                    // one change Netcup does not take must not hold up the others: each on its own, in the same order and session
+                    for (var n = 0; n < changes.Count; n++)
                     {
-                        var w = writes[i];
-                        var count = records.Count(r => Same(r.Hostname, w.Host) && Same(r.Type, w.Type) && r.Destination != w.Destination);
-                        writeResults[i] = new NetcupWriteResult(true, $"updated {w.Host} {w.Type} -> {w.Destination}{(count > 1 ? $" ({count} records)" : "")}", Changed: true);
-                    }
-                    foreach (var i in deleting)
-                        removalResults[i] = new NetcupRemovalResult(true, $"deleted {removals[i].Host} {removals[i].Type}", Removed: true);
-
-                    if (creates.Count > 0)
-                    {
-                        // The answer lists the records of the zone after the change; a new one has an id that was not there before.
-                        var after = Records(upd.Data);
-                        if (after == null || after.Count == 0)
-                        {
-                            var again = await CallAsync(client, "infoDnsRecords", param, ct);
-                            after = again.Ok ? Records(again.Data) ?? [] : [];
-                        }
-                        var known = records.Select(r => r.Id).ToHashSet();
-                        foreach (var i in creates)
-                        {
-                            var w = writes[i];
-                            var made = after.FirstOrDefault(r => !known.Contains(r.Id) && Same(r.Hostname, w.Host) && Same(r.Type, w.Type) && r.Destination == w.Destination);
-                            if (made != null) known.Add(made.Id);
-                            writeResults[i] = new NetcupWriteResult(true, $"created {w.Host} {w.Type} -> {w.Destination}", Changed: true, CreatedId: made?.Id);
-                        }
+                        var c = changes[n];
+                        var one = await SendAsync([c]);
+                        if (one.Ok) { await SucceededAsync([c], one); continue; }
+                        Fail(c, Refused(one));
+                        if (Retryable(one)) continue;
+                        foreach (var rest in changes.Skip(n + 1)) Fail(rest, Refused(one)); // no answer or too many requests: the rest waits for the next pass
+                        break;
                     }
                 }
             }
@@ -292,6 +337,11 @@ public class NetcupClient
             await LogoutAsync(client, cfg, sid);
         }
     }
+
+    private enum ChangeKind { Delete, Update, Create }
+
+    /// <summary>One change of a zone: the records it sends (an update every duplicate of its record) and the write or removal it is the result of.</summary>
+    private sealed record Change(ChangeKind Kind, int Index, List<object> Records);
 
     private async Task LogoutAsync(HttpClient client, NetcupSettings cfg, string sid)
     {
@@ -315,6 +365,10 @@ public class NetcupClient
         var write = result.Writes[0];
         return (write.Ok, write.Message);
     }
+
+    /// <summary>Two settings of the same customer at Netcup (a zone belongs to one customer, whichever API key or password opens it).</summary>
+    public static bool SameCustomer(NetcupSettings a, NetcupSettings b) =>
+        a.CustomerNumber.Trim().Length > 0 && a.CustomerNumber.Trim() == b.CustomerNumber.Trim();
 
     /// <summary>Two settings that open the same account (the same session may write for both).</summary>
     public static bool SameAccount(NetcupSettings a, NetcupSettings b) =>

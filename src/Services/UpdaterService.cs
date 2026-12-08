@@ -27,12 +27,15 @@ public class UpdaterService : BackgroundService
     // ends the passes asked for through the APIs when the app stops (they run detached from the request that asked)
     private readonly CancellationTokenSource _stop = new();
 
-    // the pass asked for through the APIs: 0 none, 1 waiting for the pass that runs, 2 running; asked again while it runs = one more afterwards
+    // A pass asked for through the APIs: _demandPending until a pass takes it (the next one that starts, forced; never more than one waits),
+    // _runnerActive while the background task that runs such passes is there. Under _demandGate, like the start of every pass.
     private readonly object _demandGate = new();
-    private int _demandState;
-    private bool _demandAgain;
+    private bool _demandPending;
+    private bool _runnerActive;
     private volatile bool _passActive;
     private long _lastPassTicks;
+    private long _lastPassStartTicks;
+    private int _passes;
 
     // Netcup legacy: when each zone (of one account) was last compared with the provider and its TTL read
     private readonly ConcurrentDictionary<string, DateTime> _zoneChecked = new();
@@ -64,6 +67,22 @@ public class UpdaterService : BackgroundService
             return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
         }
     }
+
+    /// <summary>
+    /// When the last pass that has finished started (UTC); null = none since the start. A pass reads the configuration after its start, so once this is
+    /// at or after the <see cref="RunRequest.RequestedAt"/> of a <see cref="RequestRun"/>, every change made before that request was evaluated.
+    /// </summary>
+    public DateTime? LastPassStartedAt
+    {
+        get
+        {
+            var ticks = Interlocked.Read(ref _lastPassStartTicks);
+            return ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+        }
+    }
+
+    /// <summary>How many passes have finished since the start (the tests count them).</summary>
+    internal int PassesFinished => Volatile.Read(ref _passes);
 
     public UpdaterService(
         ConfigService config,
@@ -127,19 +146,34 @@ public class UpdaterService : BackgroundService
     }
 
     // One pass: the sources that are due, then the rules. A cancellation ends it without counting anything as a failure.
-    private async Task PassAsync(bool force, CancellationToken ct, Action? started = null)
+    // A pass asked for that waits is taken by the pass that starts now (it is forced then). With onlyAsked a pass runs only for such a one.
+    private async Task PassAsync(bool force, CancellationToken ct, bool onlyAsked = false)
     {
         await _pass.WaitAsync(ct);
-        _passActive = true;
+        long startTicks;
+        lock (_demandGate)
+        {
+            if (_demandPending) { force = true; _demandPending = false; }
+            else if (onlyAsked) { _pass.Release(); return; } // taken by the pass before
+            _passActive = true;
+            startTicks = DateTime.UtcNow.Ticks; // before the configuration is read: a change made before it is in this pass
+        }
+        var finished = false;
         try
         {
-            started?.Invoke();
             await RefreshSourcesAsync(ct);
             await RunRulesAsync(ct, force);
-            Interlocked.Exchange(ref _lastPassTicks, DateTime.UtcNow.Ticks);
+            finished = true;
         }
         finally
         {
+            // a pass that ended with an error has finished too (a caller waiting for it must not wait in vain); a cancelled one has not
+            if (finished || !ct.IsCancellationRequested)
+            {
+                Interlocked.Exchange(ref _lastPassTicks, DateTime.UtcNow.Ticks);
+                Interlocked.Exchange(ref _lastPassStartTicks, startTicks);
+                Interlocked.Increment(ref _passes);
+            }
             _passActive = false;
             _pass.Release();
         }
@@ -152,50 +186,53 @@ public class UpdaterService : BackgroundService
     /// </summary>
     public Task RunNowAsync(CancellationToken ct) => PassAsync(force: true, ct);
 
-    /// <summary>The answer to a pass asked for: <paramref name="Started"/> when it starts now, <paramref name="Running"/> when a pass runs (or is about to).</summary>
-    public readonly record struct RunRequest(bool Started, bool Running);
+    /// <summary>
+    /// The answer to a pass asked for: <paramref name="Started"/> when it starts now, <paramref name="Running"/> when a pass runs (or is about to),
+    /// <paramref name="RequestedAt"/> when Matddns took the request (UTC): a whole pass that starts at or after it follows.
+    /// </summary>
+    public readonly record struct RunRequest(bool Started, bool Running, DateTime RequestedAt);
 
     /// <summary>
     /// Starts a pass like <see cref="RunNowAsync"/> in the background, detached from the caller (<c>POST /api/v1/run</c>, the platform action
     /// <c>runNow</c>): a caller that goes away cancels nothing, only the app stopping does. A pass that already runs is not started twice:
-    /// the answer is <c>Started = false</c>, and one more pass follows it, so a change made before the question is evaluated too.
+    /// the answer is <c>Started = false</c>, and one more pass follows it, so a change made before the question is evaluated too. However often
+    /// it is asked meanwhile, one pass waits at most; the next pass that starts (the periodic one too) takes it and is forced.
     /// </summary>
     public RunRequest RequestRun()
     {
         lock (_demandGate)
         {
-            if (_demandState == 1) return new RunRequest(false, true);                          // asked already; it starts after the pass that runs
-            if (_demandState == 2) { _demandAgain = true; return new RunRequest(false, true); } // runs now: once more afterwards
-            _demandState = 1;
+            var requestedAt = DateTime.UtcNow;
+            var started = !_passActive && !_demandPending;
+            _demandPending = true;
+            if (!_runnerActive)
+            {
+                _runnerActive = true;
+                _ = Task.Run(RunAskedAsync, CancellationToken.None);
+            }
+            return new RunRequest(started, true, requestedAt);
         }
-        var started = !_passActive; // while the periodic pass runs, this one waits for it (and is the pass that follows)
-        _ = Task.Run(RunDemandedAsync, CancellationToken.None);
-        return new RunRequest(started, true);
     }
 
-    private async Task RunDemandedAsync()
+    private async Task RunAskedAsync()
     {
         var ct = _stop.Token;
         while (true)
         {
-            try { await PassAsync(force: true, ct, () => { lock (_demandGate) _demandState = 2; }); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-            catch (Exception ex) { _log.Log(LogLevel.Error, "updater", $"run: {ex.Message}"); }
-
             lock (_demandGate)
             {
-                if (_demandAgain && !ct.IsCancellationRequested)
+                if (!_demandPending || ct.IsCancellationRequested)
                 {
-                    _demandAgain = false;
-                    _demandState = 1;
-                    continue;
+                    _runnerActive = false;
+                    return;
                 }
-                _demandAgain = false;
-                _demandState = 0;
-                return;
             }
+            try { await PassAsync(force: true, ct, onlyAsked: true); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { _log.Log(LogLevel.Error, "updater", $"run: {ex.Message}"); }
         }
     }
+
     // ---- sources ----
 
     private async Task RefreshSourcesAsync(CancellationToken ct)
@@ -497,6 +534,17 @@ public class UpdaterService : BackgroundService
             if (rule != null) change(rule);
         });
 
+    // The result of a write for the rule, unless its target changed while the pass wrote to the old one (then it was reset and writes again).
+    private void MutateRuleOfTarget(Rule rule, AppConfig pass, Action<Rule> change)
+    {
+        var target = RuleTargets.Fingerprint(rule, pass);
+        _config.Mutate(c =>
+        {
+            var current = c.Rules.FirstOrDefault(x => x.Id == rule.Id);
+            if (current != null && RuleTargets.Fingerprint(current, c) == target) change(current);
+        });
+    }
+
     /// <summary>Netcup legacy: what one pass does in one zone of one account, in one session.</summary>
     private sealed class NetcupBatch(string key, NetcupSettings account, string zone, bool check)
     {
@@ -561,7 +609,7 @@ public class UpdaterService : BackgroundService
             catch (Exception ex) { FailRule(rule, cfg, ex.Message); }
         }
 
-        QueueDeletes(cfg, Batch, now);
+        QueueDeletes(cfg, Batch, Clock());
 
         // A zone that is written now or due for its hourly check: every record the rules keep there is compared with the provider in the
         // same session, so a record changed at Netcup by hand is written again (at most once an hour without other work).
@@ -679,7 +727,7 @@ public class UpdaterService : BackgroundService
         _log.Log(ok ? LogLevel.Update : LogLevel.Error, $"rule:{RuleDesc(rule, cfg)}",
             $"{dentry.Type} {dentry.Hostname} -> {chosenValue} (src#{chosenIndex}) : {msg}");
 
-        MutateRule(rule.Id, r =>
+        MutateRuleOfTarget(rule, cfg, r =>
         {
             r.LastRun = DateTime.UtcNow;
             r.LastResult = ok ? "ok: " + msg : "err: " + msg;
@@ -759,13 +807,13 @@ public class UpdaterService : BackgroundService
         {
             // changed (or deleted) at the provider by hand: written again
             _log.Log(LogLevel.Update, $"rule:{desc}", $"{job.Entry.Type} {job.Entry.Hostname} was changed at Netcup; written again: {res.Message}");
-            MutateRule(job.Rule.Id, r => { r.LastRun = DateTime.UtcNow; r.LastResult = $"ok: {res.Message} (it was changed at Netcup)"; r.LastError = null; r.FailCount = 0; });
+            MutateRuleOfTarget(job.Rule, cfg, r => { r.LastRun = DateTime.UtcNow; r.LastResult = $"ok: {res.Message} (it was changed at Netcup)"; r.LastError = null; r.FailCount = 0; });
             return;
         }
 
         // the check failed: the rule is evaluated again after the back-off (no signature), so it writes its value once Netcup works again
         _log.Log(LogLevel.Error, $"rule:{desc}", $"check of {job.Entry.Hostname} ({job.Entry.Type}) at Netcup: {res.Message}");
-        MutateRule(job.Rule.Id, r =>
+        MutateRuleOfTarget(job.Rule, cfg, r =>
         {
             r.LastRun = DateTime.UtcNow; r.LastResult = "err: " + res.Message; r.LastError = res.Message; r.FailCount++; r.LastSourceSignature = null;
         });
@@ -776,7 +824,7 @@ public class UpdaterService : BackgroundService
     }
 
     // A record Matddns created: the entry remembers its id, so it is deleted at the provider when the entry leaves its group.
-    // When the entry left while it was written, the new record is deleted right away.
+    // When the entry left while it was written, the new record waits to be deleted like any other (an hour when the entry is gone).
     private void RememberCreated(NetcupBatch b, NetcupJob job, string recordId) =>
         _config.Mutate(c =>
         {
@@ -789,34 +837,26 @@ public class UpdaterService : BackgroundService
                 entry.CreatedByMatddns = true;
                 return;
             }
-            OwnedRecords.Queue(c, new OwnedRecords.Owned(job.Group.Id, job.Group.Name, b.Account, job.Entry.Id, job.Entry.Hostname, job.Entry.Type, b.Zone, job.Host, recordId));
+            OwnedRecords.Queue(c, new OwnedRecords.Owned(job.Group.Id, job.Group.Name, b.Account, job.Entry.Id, job.Entry.Hostname, job.Entry.Type, b.Zone, job.Host, recordId),
+                away: entry == null);
         });
 
-    // The records waiting to be deleted join the session of their zone; one an entry wants again is taken over by that entry instead.
+    // The records waiting to be deleted join the session of their zone once they are due (an entry that is gone gets an hour to come back);
+    // one an entry wants again is taken back by that entry instead, at any time.
     private void QueueDeletes(AppConfig cfg, Func<NetcupSettings, string, NetcupBatch> batch, DateTime now)
     {
         foreach (var p in cfg.PendingDeletes)
         {
             if (p.Kind != DomainKind.Netcup) continue;
-            if (p.NextTry is { } next && next > now) continue;
             var account = cfg.Domains.FirstOrDefault(g => g.Id == p.GroupId && g.Kind == DomainKind.Netcup)?.Netcup ?? p.Netcup;
-            if (account == null)
-            {
-                DropDelete(p.Id);
-                _log.Log(LogLevel.Warn, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) cannot be deleted: no account is known for it");
-                continue;
-            }
 
-            var heir = cfg.Domains
-                .Where(g => g.Kind == DomainKind.Netcup && g.Netcup != null && NetcupClient.SameAccount(g.Netcup, account))
-                .SelectMany(g => g.Entries.Select(e => (Group: g, Entry: e)))
-                .FirstOrDefault(x => x.Entry.Type == p.Type && RecordWriter.ZoneAndHost(x.Entry) is var (zone, host)
-                    && zone.Equals(p.Zone, StringComparison.OrdinalIgnoreCase) && host.Equals(p.Host, StringComparison.OrdinalIgnoreCase));
-            if (heir.Entry != null)
+            if (Heir(cfg, p, account) is { Entry: not null } heir)
             {
+                var legacy = heir.Group.Kind == DomainKind.Netcup;
                 _config.Mutate(c =>
                 {
                     c.PendingDeletes.RemoveAll(x => x.Id == p.Id);
+                    if (!legacy) return; // a group of the CloudDNS API keeps the record without an id of the legacy API (Matddns deletes none there)
                     var entry = c.Domains.FirstOrDefault(g => g.Id == heir.Group.Id)?.Entries.FirstOrDefault(e => e.Id == heir.Entry.Id);
                     if (entry is { ProviderRecordId: null })
                     {
@@ -827,9 +867,43 @@ public class UpdaterService : BackgroundService
                 _log.Log(LogLevel.Info, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) is kept: {heir.Entry.Hostname} in '{heir.Group.Name}' wants it");
                 continue;
             }
+
+            // Due: after its wait, or at once when an entry wants a record at its name that cannot stand beside it (a CNAME and another type):
+            // the old entry is not coming back then.
+            var due = p.NextTry is not { } next || next <= now || (p.Attempts == 0 && Displaced(cfg, p));
+            if (!due) continue;
+            if (account == null)
+            {
+                DropDelete(p.Id);
+                _log.Log(LogLevel.Warn, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) cannot be deleted: no account is known for it");
+                continue;
+            }
             batch(account, p.Zone).Deletes.Add(p);
         }
     }
+
+    // The entries of the Netcup groups (legacy and the CloudDNS API) at the zone and name of a record waiting to be deleted.
+    private static IEnumerable<(DomainGroup Group, DomainEntry Entry)> AtName(AppConfig cfg, PendingRecordDelete p) =>
+        cfg.Domains
+            .Where(g => g.Kind is DomainKind.Netcup or DomainKind.NetcupCloud)
+            .SelectMany(g => g.Entries.Select(e => (Group: g, Entry: e)))
+            .Where(x => RecordWriter.ZoneAndHost(x.Entry) is var (zone, host)
+                && zone.Equals(p.Zone, StringComparison.OrdinalIgnoreCase) && host.Equals(p.Host, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The entry that wants a record waiting to be deleted again: the same zone, name and type in a Netcup legacy group of the same customer (whatever
+    /// API key opens it), or in a group of the CloudDNS API (it has no customer number; the zone belongs to one customer at Netcup all the same).
+    /// </summary>
+    private static (DomainGroup Group, DomainEntry? Entry) Heir(AppConfig cfg, PendingRecordDelete p, NetcupSettings? account) =>
+        AtName(cfg, p).FirstOrDefault(x => x.Entry.Type == p.Type && x.Group.Kind switch
+        {
+            DomainKind.Netcup => x.Group.Netcup != null && account != null && NetcupClient.SameCustomer(x.Group.Netcup, account),
+            DomainKind.NetcupCloud => x.Group.NetcupCloud != null,
+            _ => false,
+        });
+
+    private static bool Displaced(AppConfig cfg, PendingRecordDelete p) =>
+        AtName(cfg, p).Any(x => x.Entry.Type != p.Type && (x.Entry.Type == DnsRecordType.CNAME || p.Type == DnsRecordType.CNAME));
 
     private void DropDelete(string id) => _config.Mutate(c => c.PendingDeletes.RemoveAll(x => x.Id == id));
 
@@ -856,7 +930,7 @@ public class UpdaterService : BackgroundService
             if (c.PendingDeletes.FirstOrDefault(x => x.Id == p.Id) is not { } stored) return;
             stored.Attempts = attempts;
             stored.LastError = res.Message;
-            stored.NextTry = DateTime.UtcNow + RetryDelay(attempts);
+            stored.NextTry = Clock() + RetryDelay(attempts);
         });
         _log.Log(LogLevel.Warn, $"netcup:{p.Zone}", $"{p.Hostname} ({p.Type}) could not be deleted at Netcup: {res.Message}; Matddns tries again");
     }

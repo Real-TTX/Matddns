@@ -128,16 +128,17 @@ public sealed class EngineApiTests(MatddnsFactory site) : IClassFixture<MatddnsF
         site.Configure(c => { c.Sources.Clear(); c.Domains.Clear(); c.Rules.Clear(); });
         var response = await site.Api(MatddnsFactory.EngineKey).GetAsync("/api/v1/status");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        // apiVersion 2 added running and lastPassAt (whether a pass ran depends on the tests before)
+        // apiVersion 2 added running, lastPassAt and lastPassStartedAt (whether a pass ran depends on the tests before)
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var root = doc.RootElement;
-        Assert.Equal(["ok", "app", "version", "apiVersion", "running", "lastPassAt", "counts"], root.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["ok", "app", "version", "apiVersion", "running", "lastPassAt", "lastPassStartedAt", "counts"], root.EnumerateObject().Select(p => p.Name));
         Assert.True(root.GetProperty("ok").GetBoolean());
         Assert.Equal("matddns", root.GetProperty("app").GetString());
         Assert.Equal("local", root.GetProperty("version").GetString());
         Assert.Equal(2, root.GetProperty("apiVersion").GetInt32());
         Assert.True(root.GetProperty("running").ValueKind is JsonValueKind.True or JsonValueKind.False);
         Assert.True(root.GetProperty("lastPassAt").ValueKind is JsonValueKind.Null or JsonValueKind.String);
+        Assert.True(root.GetProperty("lastPassStartedAt").ValueKind is JsonValueKind.Null or JsonValueKind.String);
         Assert.Equal("{\"sources\":0,\"domains\":0,\"rules\":0}", root.GetProperty("counts").GetRawText());
     }
 
@@ -174,8 +175,9 @@ public sealed class EngineApiTests(MatddnsFactory site) : IClassFixture<MatddnsF
         Assert.Equal(HttpStatusCode.Accepted, run.StatusCode);
         using (var answer = JsonDocument.Parse(await run.Content.ReadAsStringAsync()))
         {
-            Assert.Equal(["started", "running"], answer.RootElement.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(["started", "running", "requestedAt"], answer.RootElement.EnumerateObject().Select(p => p.Name));
             Assert.True(answer.RootElement.GetProperty("running").GetBoolean());
+            Assert.Equal(JsonValueKind.String, answer.RootElement.GetProperty("requestedAt").ValueKind);
         }
         Assert.Equal(HttpStatusCode.NoContent, (await api.DeleteAsync("/api/v1/sources/" + id)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await api.GetAsync("/api/v1/nope")).StatusCode);
