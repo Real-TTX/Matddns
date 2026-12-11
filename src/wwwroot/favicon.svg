@@ -1,5 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Matddns">
-  <rect width="64" height="64" rx="14" fill="#0f172a"/>
-  <circle cx="32" cy="32" r="13" fill="#22d3ee"/>
-  <g fill="none" stroke="#f472b6" stroke-width="4.6" stroke-linecap="round"><path d="M11.2 22.3A23 23 0 0 1 51.9 20.5"/><path d="M52.8 41.7A23 23 0 0 1 12.1 43.5"/></g><path d="M55.8 27.2L57.4 17.3L46.4 23.7Z" fill="#f472b6"/><path d="M8.2 36.8L6.6 46.7L17.6 40.3Z" fill="#f472b6"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Matddns: eine Weltkugel, um die zwei Pfeile kreisen: die Adresse wird laufend aktualisiert. Icon system (Matthix.Apps proposals/icon-system): main colour #204DB6. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.55" y2="1">
+      <stop offset="0" stop-color="#3A7EDC"/>
+      <stop offset="1" stop-color="#0E39A4"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E9F0FF"/>
+    </linearGradient>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000A3A" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#tile)"/>
+  <path d="M56.9,107.6 A74 74 0 0 1 183,78.5" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>
+  <path d="M183,61.5 L183,78.5 L166.1,76.7" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M199.1,148.4 A74 74 0 0 1 73,177.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+  <path d="M73,194.5 L73,177.5 L89.9,179.3" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="128" cy="128" r="46" fill="url(#paper)" filter="url(#lift)"/>
+  <ellipse cx="128" cy="128" rx="20" ry="46" fill="none" stroke="#022B99" stroke-opacity="0.72" stroke-width="8"/>
+  <path d="M84 128H172" stroke="#022B99" stroke-opacity="0.72" stroke-width="8" stroke-linecap="round"/>
+  <path d="M94 104H162M94 152H162" stroke="#022B99" stroke-opacity="0.22" stroke-width="7" stroke-linecap="round"/>
 </svg>
