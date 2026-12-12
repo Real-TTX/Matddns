@@ -148,7 +148,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     [Fact]
     public async Task A_new_person_becomes_an_account_without_a_password_and_a_session_with_the_id_token()
     {
-        var (target, cookie) = await SignInAsync(new MatIdentityPerson("sub-new", "new@example.com", "New Person", "newbie", "admin", "id-token-new", new()));
+        var (target, cookie) = await SignInAsync(new MatIdentityPerson("sub-new", "new@example.com", "New Person", "newbie", "admin", "id-token-new", new()) { EmailVerified = true });
         Assert.Equal("/Rules", target);
         Assert.Contains(MatddnsFactory.SessionCookie + "=", cookie);
 
@@ -157,7 +157,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
         Assert.Equal(string.Empty, user.PasswordHash);
 
         // the next sign-in finds the same account by the subject
-        await SignInAsync(new MatIdentityPerson("sub-new", "changed@example.com", "New Person", "renamed", null, "id-token-2", new()));
+        await SignInAsync(new MatIdentityPerson("sub-new", "changed@example.com", "New Person", "renamed", null, "id-token-2", new()) { EmailVerified = true });
         Assert.Equal(1, site.Read(c => c.Users.Count(u => u.ExternalSubject == "sub-new")));
         Assert.Null(site.User("renamed"));
     }
@@ -165,10 +165,10 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     [Fact]
     public async Task Without_a_user_name_the_name_comes_from_the_address_and_a_taken_one_gets_a_number()
     {
-        await SignInAsync(new MatIdentityPerson("sub-plain", "plain@example.com", null, null, null, null, new()));
+        await SignInAsync(new MatIdentityPerson("sub-plain", "plain@example.com", null, null, null, null, new()) { EmailVerified = true });
         Assert.Equal("sub-plain", site.User("plain")!.ExternalSubject);
 
-        await SignInAsync(new MatIdentityPerson("sub-plain-2", "plain@other.example", null, null, null, null, new()));
+        await SignInAsync(new MatIdentityPerson("sub-plain-2", "plain@other.example", null, null, null, null, new()) { EmailVerified = true });
         Assert.Equal("sub-plain-2", site.User("plain-2")!.ExternalSubject);
     }
 
@@ -178,7 +178,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
         site.AddUser("twin", "password-1");
         site.AddUser("twin@example.com", "password-1");
 
-        var (target, cookie) = await SignInAsync(new MatIdentityPerson("sub-twin", "twin@example.com", null, "twin", null, null, new()));
+        var (target, cookie) = await SignInAsync(new MatIdentityPerson("sub-twin", "twin@example.com", null, "twin", null, null, new()) { EmailVerified = true });
         Assert.Equal("/Login?local=1&denied=1", target);
         Assert.DoesNotContain(MatddnsFactory.SessionCookie + "=", cookie);
         Assert.False(site.Read(c => c.Users.Any(u => u.ExternalSubject == "sub-twin")));
@@ -189,7 +189,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     {
         site.AddUser("linked-other", "password-1", externalSubject: "sub-someone-else");
 
-        var (target, _) = await SignInAsync(new MatIdentityPerson("sub-intruder", null, null, "linked-other", null, null, new()));
+        var (target, _) = await SignInAsync(new MatIdentityPerson("sub-intruder", null, null, "linked-other", null, null, new()) { EmailVerified = true });
         Assert.Equal("/Login?local=1&denied=1", target);
         Assert.Equal("sub-someone-else", site.User("linked-other")!.ExternalSubject);
     }
@@ -199,7 +199,7 @@ public sealed class IdentityUsersTests(IdentityFactory site) : IClassFixture<Ide
     {
         using var scope = site.Services.CreateScope();
         var http = site.Context(scope);
-        await MatIdentitySignIn.CompleteSignInAsync(http, new MatIdentityPerson("sub-out", "out@example.com", "Out", "out", null, "id-token-out", new()), "/");
+        await MatIdentitySignIn.CompleteSignInAsync(http, new MatIdentityPerson("sub-out", "out@example.com", "Out", "out", null, "id-token-out", new()) { EmailVerified = true }, "/");
         var cookies = new CookieContainer();
         foreach (var header in http.Response.Headers.SetCookie)
             cookies.SetCookies(new Uri("http://localhost"), header!);
@@ -338,7 +338,7 @@ public sealed class PendingLinkTests
     {
         using var site = Site();
         site.AddUser("someone@example.com", "password-1");
-        var (target, setCookie, _) = await MatIdentitySignInAsync(site, new MatIdentityPerson("sub-mail", "someone@example.com", "Someone", null, null, null, new()));
+        var (target, setCookie, _) = await MatIdentitySignInAsync(site, new MatIdentityPerson("sub-mail", "someone@example.com", "Someone", null, null, null, new()) { EmailVerified = true });
 
         Assert.Equal("/Login?local=1&link=1", target);
         Assert.DoesNotContain(MatddnsFactory.SessionCookie + "=", setCookie);
@@ -371,7 +371,7 @@ public sealed class PendingLinkTests
         return site;
     }
 
-    private static MatIdentityPerson Person() => new("sub-victim", "victim@example.com", "Victim", ClaimedName, null, "id-token-victim", new());
+    private static MatIdentityPerson Person() => new("sub-victim", "victim@example.com", "Victim", ClaimedName, null, "id-token-victim", new()) { EmailVerified = true };
 
     /// <summary>The sign-in through MatIdentity (what /signin-oidc does), then a browser with the cookies it got.</summary>
     private static async Task<(string Target, string SetCookie, HttpClient Browser)> MatIdentitySignInAsync(IdentityFactory site, MatIdentityPerson person)

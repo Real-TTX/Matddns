@@ -108,7 +108,7 @@ public sealed class PlatformDefinitionTests(MatddnsFactory site) : IClassFixture
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        Assert.Equal(1, root.GetProperty("contract").GetInt32());
+        Assert.Equal(2, root.GetProperty("contract").GetInt32());
         Assert.Equal("matddns", root.GetProperty("app").GetProperty("id").GetString());
         Assert.Equal("#204db6", root.GetProperty("app").GetProperty("accent").GetString());
         Assert.True(root.GetProperty("auth").GetProperty("apiKey").GetBoolean());

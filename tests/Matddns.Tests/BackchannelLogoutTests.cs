@@ -121,7 +121,7 @@ public sealed class BackchannelLogoutTests
     }
 
     private static MatIdentityPerson Person(string subject, string sessionId)
-        => new(subject, null, null, subject["sub-".Length..], null, "id-token-" + sessionId, new()) { SessionId = sessionId };
+        => new(subject, null, null, subject["sub-".Length..], null, "id-token-" + sessionId, new()) { SessionId = sessionId, EmailVerified = true };
 
     /// <summary>The sign-in through MatIdentity (what /signin-oidc does), then a browser with the session.</summary>
     private static async Task<HttpClient> SignInAsync(IdentityFactory site, MatIdentityPerson person)
