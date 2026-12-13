@@ -629,7 +629,7 @@ The key is `X-Api-Key: <MAT_API_KEY>` (without `MAT_API_KEY` the engine key `MAT
 - **Actions:** *Update now* (`runNow`: one pass over all sources and rules, like `POST /api/v1/run`; started in the background and answered right away, never two at once),
   and links to Matddns, the sources, the log, the system settings and the notifications.
 - Matddns has no roles (every account may do everything), so the definition names none.
-- **Contract 2** (MatPlatform 2.4.0): Matddns *consumes* `identity.oidc` and `mail.smtp` (both optional, both through their variables
+- **Contract 2** (MatPlatform 2.6.0): Matddns *consumes* `identity.oidc` and `mail.smtp` (both optional, both through their variables
   only), and adds to the home screen of a shell a launcher (with *Update now* and *Log* in its menu), a tile widget with the public
   addresses and a list widget of the recent IP changes (`GET /api/widgets/changes`, key or token). *System → Connections* shows what it
   uses and offers (the Connections area of MatPlatform).

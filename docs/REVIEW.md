@@ -18,8 +18,8 @@ container.
 
 | Area | Finding | Fix |
 |---|---|---|
-| Updater | A pass cancelled by the shutdown stored "no IP", failovers and failed writes, and sent their notifications | A cancelled pass stores and sends nothing; `POST /api/v1/run` and pushes finish when the caller hangs up |
-| Updater | A rule moved to another record, or whose provider or update URL changed, did not write while the value stayed the same | `Rule.LastTarget` (a fingerprint of where it writes; not returned by `/api/v1`) |
+| Updater | A pass cancelled by the shutdown stored "no IP", failovers and failed writes, and sent their notifications | A cancelled pass stores and sends nothing; pushes finish when the caller hangs up (`POST /api/v1/run` runs in the background anyway) |
+| Updater | A rule moved to another record, or whose provider or update URL changed, did not write while the value stayed the same | `RuleTargets` (from the Netcup work on main): a change of the configuration that moves a rule to another record or account resets its last result, so it writes again |
 | Updater | A failed write of a rule without an interval was never tried again; a source without entries (a console refusing the sign-in) was polled every pass | Retried after the wait; the source waits its interval |
 | Data | Deleting a source on the pages moved the CNAME targets of the other sources | One `AppConfig.DropSourceEntries` for the pages and the API |
 | Data | A wildcard record (`*`) was stored as the zone: Cloudflare wrote the apex | Stored as `*.zone`; the v3 migration renames such records |

@@ -118,6 +118,16 @@ public sealed class GeoIpService : IDisposable
     {
         if (External) return $"{PathVariable} names the database; Matddns does not download one.";
 
+        // One download at a time: saving the region block starts one and "Download the database now" another; both write the same temporary file.
+        await _download.WaitAsync(ct);
+        try { return await DownloadLockedAsync(ct); }
+        finally { _download.Release(); }
+    }
+
+    private readonly SemaphoreSlim _download = new(1, 1);
+
+    private async Task<string?> DownloadLockedAsync(CancellationToken ct)
+    {
         var folder = Path.GetDirectoryName(FilePath)!;
         Directory.CreateDirectory(folder);
         var tmp = FilePath + ".download";
