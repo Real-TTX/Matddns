@@ -29,4 +29,12 @@ public static class IpFilter
         if (a.IsIPv6LinkLocal || a.IsIPv6SiteLocal || a.IsIPv6Multicast || IPAddress.IsLoopback(a)) return false;
         return (a.GetAddressBytes()[0] & 0xfe) != 0xfc; // exclude ULA fc00::/7
     }
+
+    /// <summary><paramref name="s"/> as it is written when it is a globally routable IPv4 address (<see cref="PushReceiver.Canonical"/>), else null.</summary>
+    public static string? PublicV4(string? s)
+        => PushReceiver.Canonical(s) is { AddressFamily: AddressFamily.InterNetwork } a && IsPublicV4(a.ToString()) ? a.ToString() : null;
+
+    /// <summary><paramref name="s"/> as it is written when it is a globally routable IPv6 address, else null.</summary>
+    public static string? GlobalV6(string? s)
+        => PushReceiver.Canonical(s) is { AddressFamily: AddressFamily.InterNetworkV6 } a && IsGlobalV6(a.ToString()) ? a.ToString() : null;
 }

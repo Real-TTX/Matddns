@@ -44,7 +44,7 @@
                     var multi = entries.Count > 1;
                     var first = entries.FirstOrDefault();
                     <tr class="md-parent @(multi ? "has-children" : "")">
-                        <td data-label="Name"><div class="mat-table__name"><a href="/Sources/Edit?id=@g.Id">@g.Name</a><partial name="_ManagedBadge" model="g.ManagedBy" /></div></td>
+                        <td data-label="Name" class="mat-table__primary"><div class="mat-table__name"><a href="/Sources/Edit?id=@g.Id">@g.Name</a><partial name="_ManagedBadge" model="g.ManagedBy" /></div></td>
                         <td data-label="Type" class="mat-hide-sm"><span class="mat-tag">@Labels.Source(g.Kind)</span> <span class="mat-muted">@schedule</span></td>
                         <td data-label="IPv4" class="mat-mono">@(multi ? "" : (first?.CurrentIp ?? "–"))</td>
                         <td data-label="IPv6" class="mat-hide-sm mat-mono">@(multi ? "" : (first?.CurrentIpv6 ?? "–"))</td>

@@ -60,6 +60,9 @@ public sealed class KeyLimitTests(KeyLimitFactory site) : IClassFixture<KeyLimit
         Assert.Equal(HttpStatusCode.TooManyRequests, platform.StatusCode);
         using (var doc = JsonDocument.Parse(await platform.Content.ReadAsStringAsync()))
             Assert.True(doc.RootElement.GetProperty("errors").TryGetProperty("", out _));
+        // also the key endpoints that came with contract 2 (MatPlatform 2.x)
+        foreach (var path in new[] { "/api/widgets/changes", "/api/bindings", "/api/connections", "/api/quotas/someone" })
+            Assert.Equal(HttpStatusCode.TooManyRequests, (await site.Api("wrong-key").GetAsync(path)).StatusCode);
 
         // valid keys go through, however blocked the address is
         for (var i = 0; i < 20; i++)

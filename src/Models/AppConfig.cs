@@ -15,6 +15,22 @@ public class AppConfig
     /// at the provider and drops them here (see <c>OwnedRecords</c>). Never one Matddns did not create.
     /// </summary>
     public List<PendingRecordDelete> PendingDeletes { get; set; } = new();
+
+    /// <summary>
+    /// Removes source entries from the failover lists of the rules together with their CNAME targets, which belong to the same position: the target of a
+    /// later source must not slide onto the one before it. Used by the pages and the management API when a source or an entry is deleted.
+    /// </summary>
+    public void DropSourceEntries(ICollection<string> entryIds)
+    {
+        if (entryIds.Count == 0) return;
+        foreach (var r in Rules)
+            for (var i = r.SourceEntryIdsInOrder.Count - 1; i >= 0; i--)
+                if (entryIds.Contains(r.SourceEntryIdsInOrder[i]))
+                {
+                    r.SourceEntryIdsInOrder.RemoveAt(i);
+                    if (i < r.CnameTargets.Count) r.CnameTargets.RemoveAt(i);
+                }
+    }
 }
 
 /// <summary>A record Matddns created at the provider and has to delete there, with what it needs to do so after its group is gone.</summary>
@@ -75,7 +91,44 @@ public class AppSettings
     public string TimeZone { get; set; } = ""; // IANA id (e.g. Europe/Berlin); empty = UTC. Applies to UI times except the log.
     public bool AnonymousDashboard { get; set; } = false; // show the dashboard (read-only) without a login
     public NotificationSettings Notifications { get; set; } = new();
+
+    /// <summary>Write the application log (<c>/data/log.txt</c>). Off: nothing is written, kept or streamed (the existing file stays until it is cleared).</summary>
+    public bool LogEnabled { get; set; } = true;
+
+    /// <summary>Stream what happens to the signed-in pages: new log entries on the Log page, a changed state on the dashboard. Off: nothing is streamed.</summary>
+    public bool LiveLogEnabled { get; set; } = true;
+
+    /// <summary>Keep the history of IP changes (<c>/data/history.jsonl</c>). Off: no change is written (notifications still work).</summary>
+    public bool HistoryEnabled { get; set; } = true;
+
+    public RegionBlockSettings RegionBlock { get; set; } = new();
 }
+
+/// <summary>
+/// Which countries may reach Matddns, by the country database of <c>GeoIpService</c> (DB-IP Lite). Fail closed: while it is on and the database cannot be read, every
+/// guarded request from a public address is refused. Addresses of the own networks (private, loopback, link-local, CGNAT, ULA) are never guarded.
+/// </summary>
+public class RegionBlockSettings
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>Allow: only the <see cref="Countries"/> may come in. Block: every country but those.</summary>
+    public RegionMode Mode { get; set; } = RegionMode.Allow;
+
+    /// <summary>ISO 3166-1 alpha-2 codes, upper case (<c>DE</c>, <c>AT</c>).</summary>
+    public List<string> Countries { get; set; } = new();
+
+    /// <summary>Guard the DynDNS receiver and the peer pull (<c>/api/update</c>, <c>/nic/update</c>, <c>/update</c>, <c>/api/source</c>).</summary>
+    public bool Updates { get; set; } = true;
+
+    /// <summary>Guard the web pages and the sign-in.</summary>
+    public bool Pages { get; set; }
+
+    /// <summary>Guard the other APIs (monitoring, platform contract, management API).</summary>
+    public bool Apis { get; set; }
+}
+
+public enum RegionMode { Allow, Block }
 
 public class AuthSection
 {

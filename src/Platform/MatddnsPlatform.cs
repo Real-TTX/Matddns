@@ -19,8 +19,9 @@ public sealed class MatddnsPlatform(
     ConfigService config,
     UpdaterService updater,
     LogService log,
-    NotificationService notifications)
-    : IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth
+    NotificationService notifications,
+    HistoryService history)
+    : IMatPlatformState, IMatPlatformConfiguration, IMatPlatformActions, IMatPlatformHealth, IMatPlatformWidgets
 {
     /// <summary>The id of Matddns in the platform (MatDesign AppRegistry.cs) and the default client id in MatIdentity.</summary>
     public const string AppId = "matddns";
@@ -55,7 +56,7 @@ public sealed class MatddnsPlatform(
             MatSection.Actions("runNow", "open", "sources", "log"));
         o.Page("settings", T("Einstellungen", "Settings"), "settings",
             MatSection.Form(T("Allgemein", "General"), "timeZone", "anonymousDashboard"),
-            MatSection.Form(T("Protokoll", "Log"), "minLogLevel", "logRetentionDays"),
+            MatSection.Form(T("Protokoll", "Log"), "logEnabled", "minLogLevel", "logRetentionDays", "liveLogEnabled", "historyEnabled"),
             MatSection.Actions("openSystem"));
         o.Page("notifications", T("Benachrichtigungen", "Notifications"), "bell",
             MatSection.Form(T("Wann", "When"), "notifyOnChange", "notifyOnFailure", "notifyOnSource"),
@@ -87,8 +88,23 @@ public sealed class MatddnsPlatform(
         {
             Hint = T("Zeigt die Übersicht (nur lesend) auch ohne Anmeldung.", "Shows the dashboard (read-only) without a sign-in."),
         });
+        var logOn = MatField.When(("logEnabled", true));
+        o.Field(new MatField("logEnabled", T("Protokoll schreiben", "Write the log"), "bool")
+        {
+            Hint = T("Aus: Matddns schreibt kein Protokoll mehr.", "Off: Matddns writes no log at all."),
+        });
+        o.Field(new MatField("liveLogEnabled", T("Live-Protokoll", "Live log"), "bool")
+        {
+            Hint = T("Die Protokollseite zeigt neue Einträge sofort, die Übersicht aktualisiert sich selbst. Aus: nichts wird gestreamt.",
+                "The Log page shows new entries at once and the dashboard updates itself. Off: nothing is streamed."),
+        });
+        o.Field(new MatField("historyEnabled", T("Verlauf der IP-Wechsel", "History of IP changes"), "bool")
+        {
+            Hint = T("Aus: kein IP-Wechsel wird mehr gespeichert; Benachrichtigungen kommen weiter.", "Off: no IP change is kept; notifications still go out."),
+        });
         o.Field(new MatField("minLogLevel", T("Kleinste Protokollstufe", "Minimum log level"), "select")
         {
+            ShowIf = logOn,
             Required = true,
             Options =
             [
@@ -101,6 +117,7 @@ public sealed class MatddnsPlatform(
         });
         o.Field(new MatField("logRetentionDays", T("Protokoll aufbewahren (Tage)", "Keep the log (days)"), "number")
         {
+            ShowIf = logOn,
             Required = true,
             Min = 0,
             Max = SettingsService.MaxRetentionDays,
@@ -148,12 +165,54 @@ public sealed class MatddnsPlatform(
             ShowIf = hookOn,
         });
 
-        o.PostAction("runNow",T("Jetzt aktualisieren", "Update now"), "refresh");
+        o.PostAction("runNow", T("Jetzt aktualisieren", "Update now"), "refresh");
         o.LinkAction("open", T("Matddns öffnen", "Open Matddns"), "external", "/");
         o.LinkAction("sources", T("Quellen", "Sources"), "network", "/Sources");
         o.LinkAction("log", T("Protokoll", "Log"), "file-text", "/Log");
         o.LinkAction("openSystem", T("Alle Einstellungen", "All settings"), "settings", "/System");
         o.LinkAction("openNotifications", T("Benachrichtigungen öffnen", "Open notifications"), "bell", "/System?tab=notifications");
+
+        // Contract 2: what Matddns uses (both only through their variables, MATIDENTITY_* and MATSMTP_*) and what it adds to the home screen of a shell.
+        o.Consumes(MatCapabilities.IdentityOidc, optional: true);
+        o.Consumes(MatCapabilities.MailSmtp, optional: true);
+        o.Launcher(LauncherId, "Matddns", "/img/logo.svg", "/");
+        o.QuickAction(LauncherId, T("Jetzt aktualisieren", "Update now"), "refresh", action: "runNow");
+        o.QuickAction(LauncherId, T("Protokoll", "Log"), "file-text", url: "/Log");
+        o.Widget(new MatWidget("addresses", T("Öffentliche Adressen", "Public addresses"), MatWidgetKinds.Tiles, "medium")
+        {
+            Items = ["ipv4", "ipv6", "recordsInSync", "failovers"],
+            Icon = "globe",
+            Url = "/",
+            Refresh = 60,
+        });
+        o.Widget(new MatWidget(ChangesWidget, T("Letzte IP-Wechsel", "Recent IP changes"), MatWidgetKinds.List, "medium")
+        {
+            Icon = "clock",
+            Url = "/",
+            Refresh = 60,
+        });
+    }
+
+    /// <summary>The icon of Matddns on the home screen of a shell.</summary>
+    public const string LauncherId = "matddns";
+
+    /// <summary>The list widget with the newest IP changes (<c>GET /api/widgets/changes</c>).</summary>
+    public const string ChangesWidget = "changes";
+
+    public Task<IReadOnlyList<MatWidgetItem>?> GetWidgetAsync(string id, MatPlatformCall call, CancellationToken ct)
+    {
+        if (id != ChangesWidget) return Task.FromResult<IReadOnlyList<MatWidgetItem>?>(null);
+        IReadOnlyList<MatWidgetItem> rows = history.All().Take(8)
+            .Select(c => new MatWidgetItem($"{c.Record} ({c.Type}) → {c.Value}")
+            {
+                Subtitle = StatusService.Describe(c),
+                Icon = "globe",
+                Url = "/",
+                Time = Utc(c.Time),
+                Level = "info",
+            })
+            .ToList();
+        return Task.FromResult<IReadOnlyList<MatWidgetItem>?>(rows);
     }
 
     public Task<IReadOnlyList<MatHealthCheck>> CheckHealthAsync(MatPlatformCall call, CancellationToken ct)
@@ -213,6 +272,9 @@ public sealed class MatddnsPlatform(
         {
             ["timeZone"] = s.TimeZone,
             ["anonymousDashboard"] = s.AnonymousDashboard,
+            ["logEnabled"] = s.LogEnabled,
+            ["liveLogEnabled"] = s.LiveLogEnabled,
+            ["historyEnabled"] = s.HistoryEnabled,
             ["minLogLevel"] = s.MinLogLevel.ToString(),
             ["logRetentionDays"] = s.LogRetentionDays,
             ["notifyOnChange"] = n.OnChange,
@@ -348,9 +410,10 @@ public sealed class MatddnsPlatform(
             else if (!SettingsService.IsKnownTimeZone(zone)) errors["timeZone"] = call.T("Unbekannte Zeitzone (etwa Europe/Berlin, leer = UTC).", "Unknown time zone (such as Europe/Berlin, empty = UTC).");
         }
 
-        bool? anonymous = values.TryGetValue("anonymousDashboard", out var a) && a.ValueKind is JsonValueKind.True or JsonValueKind.False
-            ? a.ValueKind == JsonValueKind.True
+        bool? Switch(string key) => values.TryGetValue(key, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? v.ValueKind == JsonValueKind.True
             : null;
+        var anonymous = Switch("anonymousDashboard");
 
         var change = NotificationChange(values, errors, call);
         if (errors.Count > 0) return Task.FromResult<IReadOnlyDictionary<string, string>>(errors);
@@ -369,7 +432,9 @@ public sealed class MatddnsPlatform(
             }
         }
 
-        var problems = settings.Change(new GeneralSettingsChange(level, days, zone, anonymous), $"the platform API ({call.Caller})");
+        var problems = settings.Change(
+            new GeneralSettingsChange(level, days, zone, anonymous, Switch("logEnabled"), Switch("liveLogEnabled"), Switch("historyEnabled")),
+            $"the platform API ({call.Caller})");
         return Task.FromResult(problems);
     }
 

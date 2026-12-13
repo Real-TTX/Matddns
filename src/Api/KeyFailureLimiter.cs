@@ -64,7 +64,7 @@ public sealed class KeyFailureLimiter
 public static class KeyFailureLimit
 {
     /// <summary>
-    /// Watches <c>/api/v1</c> and <c>/api/state</c>, <c>/api/configure</c>, <c>/api/actions</c> (the key part of the platform contract; the anonymous
+    /// Watches <c>/api/v1</c> and the key part of the platform contract (<c>/api/state</c>, <c>/api/configure</c>, <c>/api/actions</c>, <c>/api/widgets</c>, <c>/api/bindings</c>, ...; the anonymous
     /// <c>/api</c> and <c>/api/health</c> and the token endpoints of the DynDNS receiver and the peers have their own request limits): every <c>401</c>
     /// counts against the address; a blocked address gets <c>429</c> with <c>Retry-After</c> unless the request carries a valid key (or token). The
     /// answers keep the shapes of the two APIs: <c>{"error": …}</c> for <c>/api/v1</c>, <c>{"errors": {"": …}}</c> for the platform.
@@ -76,9 +76,7 @@ public static class KeyFailureLimit
         {
             var path = http.Request.Path;
             var engine = path.StartsWithSegments("/api/v1", StringComparison.OrdinalIgnoreCase);
-            var platform = !engine && (path.StartsWithSegments("/api/state", StringComparison.OrdinalIgnoreCase)
-                                       || path.StartsWithSegments("/api/configure", StringComparison.OrdinalIgnoreCase)
-                                       || path.StartsWithSegments("/api/actions", StringComparison.OrdinalIgnoreCase));
+            var platform = !engine && KeyPaths.Any(p => path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase));
             if (!engine && !platform)
             {
                 await next(http);
@@ -86,7 +84,7 @@ public static class KeyFailureLimit
             }
 
             var limiter = http.RequestServices.GetRequiredService<KeyFailureLimiter>();
-            var address = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var address = Matddns.Services.ClientAddress.KeyOf(http);
             if (limiter.RetryAfter(address) is { } wait && !MonitoringCompatibility.IsAnonymousState(http.Request) && !await IsValidAsync(http, engine, engineKey))
             {
                 const string message = "Too many requests with a wrong key. Try again later.";
@@ -102,6 +100,9 @@ public static class KeyFailureLimit
             if (http.Response.StatusCode == StatusCodes.Status401Unauthorized) limiter.Fail(address);
         });
     }
+
+    /// <summary>The endpoints of the platform contract that need a key or a token (all of MatPlatform's but the anonymous <c>/api/health</c>).</summary>
+    internal static readonly IReadOnlyList<string> KeyPaths = MatPlatformEndpoints.Paths.Where(p => p != "/api/health").ToList();
 
     private static async Task<bool> IsValidAsync(HttpContext http, bool engine, string? engineKey)
         => engine

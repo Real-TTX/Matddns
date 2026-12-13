@@ -36,8 +36,13 @@ builder.Services.AddHttpClient();
 
 builder.Services.AddSingleton(new PathOptions(dataDir));
 builder.Services.AddSingleton<ConfigService>();
+builder.Services.AddSingleton<LiveFeed>();
 builder.Services.AddSingleton<LogService>();
 builder.Services.AddSingleton<HistoryService>();
+// The region block: the country database (DB-IP Lite, downloaded while the block is on) and the guard in front of everything.
+builder.Services.AddSingleton<GeoIpService>();
+builder.Services.AddSingleton<RegionGuard>();
+builder.Services.AddHostedService<GeoIpUpdater>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<PublicIpClient>();
 builder.Services.AddSingleton<DnsLookupClient>();
@@ -81,7 +86,14 @@ if (string.IsNullOrWhiteSpace(builder.Configuration[MatPlatformSettings.ApiKeyVa
     if (!string.IsNullOrWhiteSpace(engineKey)) builder.Configuration[MatPlatformSettings.ApiKeyVariable] = engineKey.Trim();
 }
 // The anonymous /api and /api/health keep the limit of the other monitoring endpoints (60 requests per minute and address).
-var platform = builder.AddMatPlatform<MatddnsPlatform>(o => MatddnsPlatform.Describe(o, smtp), o => o.AnonymousPermitPerMinute = 60);
+var platform = builder.AddMatPlatform<MatddnsPlatform>(o => MatddnsPlatform.Describe(o, smtp), o =>
+{
+    o.AnonymousPermitPerMinute = 60;
+    // The Connections area (System -> Connections): Matddns has no roles, every account is an administrator. What it uses (MatIdentity, MatSMTP)
+    // comes from variables only, so no DataDirectory: nothing is entered by hand and MatPlatform keeps no file of its own.
+    o.ConnectionsAccess = http => Task.FromResult(http.User.Identity?.IsAuthenticated == true);
+    o.UiLanguage = _ => "en";
+});
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(opt =>
@@ -120,26 +132,34 @@ builder.Services.Configure<Microsoft.AspNetCore.Mvc.RazorPages.RazorPagesOptions
 });
 
 // Rate limiting: protect the anonymous surface (token-guarded DynDNS/peer endpoints, monitoring API) from brute force / floods.
-// Partitioned per client IP. Behind a reverse proxy, configure ForwardedHeaders so this sees the real IP.
+// Partitioned per client IPv4 address or IPv6 /64 (ClientAddress). Behind a reverse proxy, configure ForwardedHeaders so this sees the real IP.
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.AddPolicy("login", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
-            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ClientAddress.KeyOf(ctx),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(5) }));
     options.AddPolicy("api", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
-            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ClientAddress.KeyOf(ctx),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
     // The anonymous monitoring state (GET /api/state without a key or token) is answered by a middleware, not by an endpoint, so an endpoint
     // policy never sees it: it gets the same limit as the "api" policy here. Everything else passes this limiter untouched.
-    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
-        MonitoringCompatibility.IsAnonymousState(ctx.Request)
-            ? RateLimitPartition.GetFixedWindowLimiter(
-                "state:" + (ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown"),
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) })
-            : RateLimitPartition.GetNoLimiter(string.Empty));
+    // A sign-in costs 600,000 rounds of PBKDF2: at most two are checked at the same time (the rest wait in a queue), so many addresses together cannot
+    // keep the CPU busy with them.
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+        PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+            MonitoringCompatibility.IsAnonymousState(ctx.Request)
+                ? RateLimitPartition.GetFixedWindowLimiter(
+                    "state:" + ClientAddress.KeyOf(ctx),
+                    _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) })
+                : RateLimitPartition.GetNoLimiter(string.Empty)),
+        PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+            HttpMethods.IsPost(ctx.Request.Method) && ctx.Request.Path.Equals("/Login", StringComparison.OrdinalIgnoreCase)
+                ? RateLimitPartition.GetConcurrencyLimiter("password-checks",
+                    _ => new ConcurrencyLimiterOptions { PermitLimit = 2, QueueLimit = 64, QueueProcessingOrder = QueueProcessingOrder.OldestFirst })
+                : RateLimitPartition.GetNoLimiter(string.Empty)));
 });
 
 var app = builder.Build();
@@ -154,6 +174,9 @@ if (Environment.GetEnvironmentVariable("MATDDNS_FORWARDED_HEADERS")?.Trim().ToLo
     fho.KnownProxies.Clear();
     app.UseForwardedHeaders(fho);
 }
+
+// The region block decides on the caller's address before anything else of Matddns answers (System -> Region block).
+app.UseRegionBlock();
 
 app.Use(async (ctx, next) =>
 {
@@ -187,6 +210,58 @@ app.MapRazorPages();
 // Liveness + public monitoring endpoints (no authentication, for monitoring software).
 app.MapGet("/healthz", () => "ok").AllowAnonymous();
 
+// The live feed of the signed-in pages (server-sent events): "state" when something changed (the dashboard reads itself again) and, with ?log=1,
+// every new log entry (the Log page). Off (System -> Log: Live log) it answers 204, which tells the browser not to try again.
+app.MapGet("/live", async (HttpContext ctx, LiveFeed feed, IHostApplicationLifetime lifetime) =>
+{
+    using var subscription = feed.Subscribe(log: ctx.Request.Query["log"] == "1");
+    if (subscription == null)
+    {
+        ctx.Response.StatusCode = feed.Enabled ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status204NoContent;
+        return;
+    }
+
+    ctx.Response.Headers.ContentType = "text/event-stream";
+    ctx.Response.Headers.CacheControl = "no-cache, no-store";
+    ctx.Response.Headers["X-Accel-Buffering"] = "no"; // no buffering in a reverse proxy
+    using var stop = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, lifetime.ApplicationStopping);
+    // A stream ends after ten minutes and the browser opens a new one: the sign-in is checked again, so a session that was ended does not keep listening.
+    stop.CancelAfter(TimeSpan.FromMinutes(10));
+    var ct = stop.Token;
+    var json = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+    try
+    {
+        // the headers at once, so the page knows it is connected; "retry" is how long the browser waits before it connects again
+        await ctx.Response.WriteAsync("retry: 5000\n\n", ct);
+        await ctx.Response.Body.FlushAsync(ct);
+        while (!ct.IsCancellationRequested)
+        {
+            using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            heartbeat.CancelAfter(TimeSpan.FromSeconds(25));
+            try
+            {
+                if (!await subscription.Reader.WaitToReadAsync(heartbeat.Token)) break; // the live feed was switched off
+                while (subscription.Reader.TryRead(out var e))
+                {
+                    var data = e.Entry is { } entry
+                        ? System.Text.Json.JsonSerializer.Serialize(new { time = entry.Timestamp, level = entry.Level.ToString(), source = entry.Source, message = entry.Message }, json)
+                        : "{}";
+                    await ctx.Response.WriteAsync($"event: {e.Kind}\ndata: {data}\n\n", ct);
+                }
+                await ctx.Response.Body.FlushAsync(ct);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // a comment now and then keeps the connection open through proxies and finds a page that is gone
+                await ctx.Response.WriteAsync(": keep-alive\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+            }
+        }
+    }
+    catch (OperationCanceledException) { /* the page went away or Matddns stops */ }
+    catch (IOException) { /* the connection broke */ }
+}).RequireAuthorization();
+
 // The platform contract (/api, /api/state with a key or token, /api/configure, /api/actions/{id}) and its /api/health, which also
 // carries the old monitoring fields (sources, rules, ipChanges): one answer for the monitors and the platform.
 app.MapMatPlatform();
@@ -216,7 +291,7 @@ app.MapGet("/api/update", async (HttpContext ctx, PushReceiver push) =>
     var ipv6 = q["ipv6"].FirstOrDefault();
     var ipAuto = q["ip"].FirstOrDefault();
     var caller = ctx.Connection.RemoteIpAddress?.ToString();
-    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, ctx.RequestAborted);
+    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, app.Lifetime.ApplicationStopping); // a router that hangs up does not cancel a write
     return r.Status switch
     {
         "ok" => Results.Json(new { status = "ok", changed = r.Changed, ipv4 = r.Ipv4, ipv6 = r.Ipv6, time = DateTime.UtcNow }, statusCode: 200),
@@ -241,7 +316,7 @@ async Task<IResult> DynDns2Update(HttpContext ctx, PushReceiver push)
     var ipv6 = q["ipv6"].FirstOrDefault() ?? q["myipv6"].FirstOrDefault() ?? q["myip6"].FirstOrDefault();
     var ipAuto = q["ip"].FirstOrDefault();
     var caller = ctx.Connection.RemoteIpAddress?.ToString();
-    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, ctx.RequestAborted);
+    var r = await push.UpdateAsync(token, hostname, ipv4, ipv6, ipAuto, caller, app.Lifetime.ApplicationStopping); // a router that hangs up does not cancel a write
     var body = r.Status switch
     {
         "unauthorized" => "badauth",
@@ -259,6 +334,8 @@ app.MapGet("/update", DynDns2Update).AllowAnonymous().RequireRateLimiting("api")
 app.MapManagementApi();
 
 app.Services.GetRequiredService<ConfigService>().EnsureLoaded();
+// the live feed listens to the changes of the configuration from the start
+app.Services.GetRequiredService<LiveFeed>();
 // An install from before the history of IP changes: take the updates of the log over once.
 app.Services.GetRequiredService<HistoryService>().SeedFrom(
     app.Services.GetRequiredService<LogService>().EntriesOfLevel(Matddns.Services.LogLevel.Update, HistoryService.MaxEntries).Reverse());

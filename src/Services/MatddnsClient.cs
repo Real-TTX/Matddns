@@ -68,7 +68,8 @@ public class MatddnsClient
                 {
                     var label = Str(e, "label") ?? "entry";
                     var key = $"{sname}/{label}";
-                    result.Add(new RemoteEntry(key, $"{sname} · {label}", Str(e, "ip"), Str(e, "ipv6"), Str(e, "error")));
+                    // only public addresses, as they are written (the peer is another program: what it sends is checked like any input)
+                    result.Add(new RemoteEntry(key, $"{sname} · {label}", IpFilter.PublicV4(Str(e, "ip")), IpFilter.GlobalV6(Str(e, "ipv6")), Str(e, "error")));
                 }
             }
         return result;

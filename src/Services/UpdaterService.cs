@@ -129,8 +129,12 @@ public class UpdaterService : BackgroundService
                     _log.ApplyRetention();
                     lastRetention = DateTime.UtcNow;
                 }
+                _config.Flush(onlyWhenDue: true);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception) when (stoppingToken.IsCancellationRequested)
+            {
+                break; // Matddns stops: what the pass had not finished is neither a failure nor saved
+            }
             catch (Exception ex)
             {
                 _log.Log(LogLevel.Error, "updater", $"loop: {ex.Message}");
@@ -139,10 +143,12 @@ public class UpdaterService : BackgroundService
         }
     }
 
-    public override Task StopAsync(CancellationToken cancellationToken)
+    /// <summary>The runtime state that is only in memory (when the sources were last asked, when the rules last ran) is written at shutdown.</summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _stop.Cancel();
-        return base.StopAsync(cancellationToken);
+        await base.StopAsync(cancellationToken);
+        _config.Flush();
     }
 
     // One pass: the sources that are due, then the rules. A cancellation ends it without counting anything as a failure.
@@ -235,6 +241,16 @@ public class UpdaterService : BackgroundService
 
     // ---- sources ----
 
+    // When a source without any entry (a UniFi console that refuses the sign-in, a peer that answers nothing) was last asked: it waits its interval too,
+    // instead of being asked every 15 seconds (a UniFi console locks an account out after too many failed sign-ins).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _emptyAttempts = new();
+
+    /// <summary>A source is due when an entry was never asked or its interval has passed; one without entries when its interval passed since the last try.</summary>
+    internal static bool SourceDue(SourceGroup group, DateTime now, int intervalSeconds, DateTime lastEmptyAttempt)
+        => group.Entries.Count == 0
+            ? (now - lastEmptyAttempt).TotalSeconds >= intervalSeconds
+            : group.Entries.Any(e => e.LastChecked == null || (now - e.LastChecked.Value).TotalSeconds >= intervalSeconds);
+
     private async Task RefreshSourcesAsync(CancellationToken ct)
     {
         var cfg = _config.Current;
@@ -243,9 +259,8 @@ public class UpdaterService : BackgroundService
         foreach (var group in cfg.Sources)
         {
             var interval = Math.Max(group.IntervalSeconds, 15); // never poll a network source more often than the 15s loop
-            var due = group.Entries.All(e => e.LastChecked == null) ||
-                      group.Entries.Any(e => e.LastChecked == null || (now - e.LastChecked.Value).TotalSeconds >= interval);
-            if (!due) continue;
+            if (!SourceDue(group, now, interval, _emptyAttempts.GetValueOrDefault(group.Id))) continue;
+            if (group.Entries.Count == 0) _emptyAttempts[group.Id] = now;
 
             var before = group.Entries.ToDictionary(e => e.Id, e => e.LastError);
 
@@ -260,6 +275,8 @@ public class UpdaterService : BackgroundService
                 case SourceKind.Dns: await RefreshDnsAsync(group, ct); break;
                 case SourceKind.Fritzbox when group.Fritzbox is { } fritz: await RefreshFritzboxAsync(group, fritz, ct); break;
             }
+            // a call that was cancelled (Matddns stops) may have answered "no address": nothing of it is told
+            ct.ThrowIfCancellationRequested();
             if (group.Kind != SourceKind.Push) NotifySourceChanges(group, before);
         }
     }
@@ -290,12 +307,22 @@ public class UpdaterService : BackgroundService
         }
     }
 
+    // A poll that only moves LastChecked is kept in memory (ConfigService.MutateState); a new address, label or error is saved at once.
     private void MutateGroup(string groupId, Action<SourceGroup> change) =>
-        _config.Mutate(c =>
+        _config.MutateState(c =>
         {
             var group = c.Sources.FirstOrDefault(x => x.Id == groupId);
-            if (group != null) change(group);
+            if (group == null) return false;
+            var before = Fingerprint(group);
+            change(group);
+            return Fingerprint(group) != before;
         });
+
+    internal static string Fingerprint(SourceGroup group)
+        => string.Join('|', group.Entries.Select(e => $"{e.Id};{e.Label};{e.InterfaceName};{e.CurrentIp};{e.CurrentIpv6};{e.LastError}"));
+
+    internal static string Fingerprint(Rule rule)
+        => $"{rule.LastResult};{rule.LastError};{rule.LastValue};{rule.LastUsedSourceId};{rule.FailCount};{rule.LastChange:O};{rule.LastSourceSignature}";
 
     private void MarkEntriesFailed(string groupId, string error) =>
         MutateGroup(groupId, g =>
@@ -327,6 +354,7 @@ public class UpdaterService : BackgroundService
     {
         var ip = await _publicIp.GetPublicIpAsync(ct);
         var ipv6 = await _publicIp.GetPublicIpv6Async(ct);
+        ct.ThrowIfCancellationRequested(); // the clients answer null when cancelled: that is no "no IP"
         string? error = null;
         MutateGroup(group.Id, g =>
         {
@@ -376,7 +404,7 @@ public class UpdaterService : BackgroundService
     {
         List<UnifiClient.WanInfo> wans;
         try { wans = await _unifi.GetWansAsync(settings, ct); }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _log.Log(LogLevel.Error, $"src:{group.Name}", $"UniFi: {ex.Message}");
             MarkEntriesFailed(group.Id, ex.Message);
@@ -420,7 +448,7 @@ public class UpdaterService : BackgroundService
 
         List<UnifiCloudClient.HostInfo> hosts;
         try { hosts = await _unifiCloud.ListHostsAsync(settings.ApiKey, ct); }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _log.Log(LogLevel.Error, $"src:{group.Name}", $"UniFi Cloud: {ex.Message}");
             MarkEntriesFailed(group.Id, ex.Message);
@@ -454,7 +482,7 @@ public class UpdaterService : BackgroundService
     {
         List<MatddnsClient.RemoteEntry> remote;
         try { remote = await _matddns.PullAsync(peer, ct); }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _log.Log(LogLevel.Error, $"src:{group.Name}", $"Matddns peer: {ex.Message}");
             MarkEntriesFailed(group.Id, ex.Message);
@@ -503,6 +531,7 @@ public class UpdaterService : BackgroundService
     {
         var host = group.Dns?.Hostname ?? "";
         var (v4, v6) = await _dns.ResolveAsync(host, ct);
+        ct.ThrowIfCancellationRequested();
         var error = (v4 == null && v6 == null)
             ? (string.IsNullOrWhiteSpace(host) ? "no hostname configured" : "could not resolve")
             : null;
@@ -517,7 +546,8 @@ public class UpdaterService : BackgroundService
     {
         string? v4 = null, v6 = null, error = null;
         try { var wan = await _fritz.GetWanAsync(settings, ct); v4 = wan.Ipv4; v6 = wan.Ipv6; }
-        catch (Exception ex) { error = ex.Message; }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { error = ex.Message; }
+        ct.ThrowIfCancellationRequested();
 
         // on a failed read keep the last known addresses
         WriteSingleEntry(group.Id, "FRITZ!Box WAN", v4, v6, error ?? ((v4 == null && v6 == null) ? "no IP" : null), updateAddresses: error == null);
@@ -527,11 +557,15 @@ public class UpdaterService : BackgroundService
 
     // ---- rules ----
 
+    // A run that only moves LastRun is kept in memory; a new result, value, source or failure count is saved at once.
     private void MutateRule(string ruleId, Action<Rule> change) =>
-        _config.Mutate(c =>
+        _config.MutateState(c =>
         {
             var rule = c.Rules.FirstOrDefault(x => x.Id == ruleId);
-            if (rule != null) change(rule);
+            if (rule == null) return false;
+            var before = Fingerprint(rule);
+            change(rule);
+            return Fingerprint(rule) != before;
         });
 
     // The result of a write for the rule, unless its target changed while the pass wrote to the old one (then it was reset and writes again).
@@ -598,6 +632,7 @@ public class UpdaterService : BackgroundService
             if (!rule.Enabled) continue;
             if (rule.Dynamic) continue; // push-driven; written by PushReceiver, not polled here
             var signature = SourceSignature(rule, cfg);
+            // a rule that points at another record (or whose provider changed) writes now, whatever its triggers say
             if (!force && !RuleDue(rule, now, signature)) continue;
 
             evaluated.Add(rule.Id);
@@ -674,6 +709,7 @@ public class UpdaterService : BackgroundService
         }
 
         var chosen = await ChooseSourceAsync(rule, cfg, dentry, ct);
+        ct.ThrowIfCancellationRequested(); // a check that was cancelled says "unreachable": that is no failover
         if (chosen == null)
         {
             // only log on state change (otherwise spam with OnChange every 15s)
@@ -707,6 +743,7 @@ public class UpdaterService : BackgroundService
         }
 
         var (ok, msg) = await _writer.WriteAsync(dgroup, dentry, chosenValue, ct);
+        if (!ok) ct.ThrowIfCancellationRequested(); // a write that was cancelled did not fail (one that succeeded is kept)
         CompleteWrite(rule, cfg, dgroup, dentry, chosenValue, chosenSourceId, chosenIndex, signature, ok, msg);
         return false;
     }
@@ -1001,7 +1038,8 @@ public class UpdaterService : BackgroundService
 
         // back off after an error, longer with every failure in a row, so a misconfiguration or an outage doesn't flood the DNS API
         var lastErr = rule.LastResult != null && rule.LastResult.StartsWith("err", StringComparison.OrdinalIgnoreCase);
-        if (lastErr && age < RetryDelay(rule.FailCount).TotalSeconds) return false;
+        // once the wait is over a failed write is tried again, also for a rule without an interval whose sources did not change
+        if (lastErr) return age >= RetryDelay(rule.FailCount).TotalSeconds;
 
         // time-driven: periodic re-check — re-validates reachability, so a source going DOWN
         // (without its IP changing) still triggers failover.

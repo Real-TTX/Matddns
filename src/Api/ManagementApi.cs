@@ -452,17 +452,7 @@ public static class ManagementApi
     }
 
     /// <summary>Removes source entries from the rules' failover lists (with their CNAME targets), as the UI does when an entry or source is deleted.</summary>
-    private static void DropSourceRefs(AppConfig c, ICollection<string> entryIds)
-    {
-        if (entryIds.Count == 0) return;
-        foreach (var r in c.Rules)
-            for (var i = r.SourceEntryIdsInOrder.Count - 1; i >= 0; i--)
-                if (entryIds.Contains(r.SourceEntryIdsInOrder[i]))
-                {
-                    r.SourceEntryIdsInOrder.RemoveAt(i);
-                    if (i < r.CnameTargets.Count) r.CnameTargets.RemoveAt(i);
-                }
-    }
+    private static void DropSourceRefs(AppConfig c, ICollection<string> entryIds) => c.DropSourceEntries(entryIds);
 
     private static string DeleteSource(AppConfig c, string id)
     {

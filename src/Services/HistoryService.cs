@@ -21,11 +21,16 @@ public partial class HistoryService
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private readonly string _file;
+    private readonly ConfigService? _config;
     private readonly object _lock = new();
     private readonly List<IpChange> _entries = new();
 
-    public HistoryService(PathOptions paths)
+    // The last value of every record ("type record" -> value) that Matddns wrote, also while the history is off: what tells a change from a rewrite.
+    private readonly Dictionary<string, string> _last = new(StringComparer.OrdinalIgnoreCase);
+
+    public HistoryService(PathOptions paths, ConfigService? config = null)
     {
+        _config = config;
         _file = Path.Combine(paths.DataDir, "history.jsonl");
         try
         {
@@ -41,24 +46,38 @@ public partial class HistoryService
         }
         catch (IOException) { /* start empty */ }
         if (_entries.Count > MaxEntries) _entries.RemoveRange(0, _entries.Count - MaxEntries);
+        foreach (var e in _entries) _last[Key(e.Type, e.Record)] = e.Value;
     }
+
+    /// <summary>Changes beyond <see cref="MaxEntries"/> before the file is rewritten with the newest ones (appending stays the common case).</summary>
+    private const int CompactSlack = 250;
+
+    private static string Key(string type, string record) => type + " " + record;
+
+    /// <summary>Whether changes are kept (<see cref="Models.AppSettings.HistoryEnabled"/>).</summary>
+    public bool Enabled => _config?.Read(c => c.Settings.HistoryEnabled) ?? true;
 
     /// <summary>
     /// Records that <paramref name="value"/> was written to a record, unless it is the value that record had last (a forced rewrite is no change).
-    /// Returns the change, or null when nothing changed.
+    /// Returns the change, or null when nothing changed. With the history off the change is told (notifications) but not kept.
     /// </summary>
     public IpChange? Record(string ruleId, string record, string type, string value, string? source, DateTime? time = null)
     {
+        var keep = Enabled;
         lock (_lock)
         {
-            var last = _entries.LastOrDefault(e => e.Record.Equals(record, StringComparison.OrdinalIgnoreCase) && e.Type == type);
-            if (last?.Value == value) return null;
+            var key = Key(type, record);
+            var previous = _last.GetValueOrDefault(key);
+            if (previous == value) return null;
+            _last[key] = value;
 
-            var change = new IpChange(time ?? DateTime.UtcNow, ruleId, record, type, value, last?.Value, source);
+            var change = new IpChange(time ?? DateTime.UtcNow, ruleId, record, type, value, previous, source);
+            if (!keep) return change;
+
             _entries.Add(change);
             try
             {
-                if (_entries.Count > MaxEntries)
+                if (_entries.Count > MaxEntries + CompactSlack)
                 {
                     _entries.RemoveRange(0, _entries.Count - MaxEntries);
                     var tmp = _file + ".tmp";
@@ -73,6 +92,23 @@ public partial class HistoryService
             catch (IOException) { /* the change stays in memory */ }
             return change;
         }
+    }
+
+    /// <summary>Deletes the history (the file and what is in memory); the last value of each record is still known, so the next write is no change.</summary>
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _entries.Clear();
+            try { File.WriteAllText(_file, ""); }
+            catch (IOException) { /* best effort */ }
+        }
+    }
+
+    /// <summary>How many changes are kept.</summary>
+    public int Count
+    {
+        get { lock (_lock) return Math.Min(_entries.Count, MaxEntries); }
     }
 
     /// <summary>The changes of one record (<paramref name="record"/> of <paramref name="type"/>), newest first.</summary>
@@ -94,6 +130,7 @@ public partial class HistoryService
     /// </summary>
     public int SeedFrom(IEnumerable<LogEntry> updatesOldestFirst)
     {
+        if (!Enabled) return 0;
         lock (_lock)
         {
             if (_entries.Count > 0 || File.Exists(_file)) return 0;
@@ -109,6 +146,7 @@ public partial class HistoryService
                 taken++;
             }
             if (_entries.Count > MaxEntries) _entries.RemoveRange(0, _entries.Count - MaxEntries);
+            foreach (var e in _entries) _last[Key(e.Type, e.Record)] = e.Value;
             try { File.WriteAllLines(_file, _entries.Select(e => JsonSerializer.Serialize(e, Json))); }
             catch (IOException) { /* stays in memory */ }
             return taken;
@@ -121,6 +159,6 @@ public partial class HistoryService
     /// <summary>All changes, newest first (for the counts of the dashboard and of <c>/api/state</c>).</summary>
     public IReadOnlyList<IpChange> All()
     {
-        lock (_lock) return _entries.AsEnumerable().Reverse().ToList();
+        lock (_lock) return _entries.Skip(Math.Max(0, _entries.Count - MaxEntries)).Reverse().ToList();
     }
 }

@@ -172,6 +172,120 @@
   connection.timer = setInterval(function () { if (!document.hidden) { checkConnection(); } }, 30000);
   if (offlineCopy || !navigator.onLine) { setOffline(true); }
 
+  // ------------------------------------------------------------------ the live feed: /live (server-sent events), while System -> Log: Live log is on
+  // data-live="state" (the dashboard) reads the page again when something changed, without a reload; data-live="log" (the Log page) puts every new entry
+  // on top of the table. A page whose feed is not connected falls back to data-autorefresh.
+
+  var liveMode = main && main.getAttribute('data-live');
+  var live = { connected: false, source: null, paused: false, waiting: 0, dirty: false, timer: null };
+
+  function showLiveState() {
+    $$('[data-live-state]').forEach(function (el) { el.hidden = !live.connected; });
+    $$('[data-live-toggle]').forEach(function (b) {
+      b.hidden = !live.connected && !live.paused;
+      b.setAttribute('aria-pressed', live.paused ? 'true' : 'false');
+      var label = live.paused ? 'Follow live' : 'Pause';
+      b.setAttribute('aria-label', label);
+      b.setAttribute('data-tip', label);
+      b.innerHTML = icon(live.paused ? 'play' : 'pause');
+    });
+  }
+
+  function startLive() {
+    if (!liveMode || !window.EventSource || live.source) { return; }
+    var es = new EventSource('/live' + (liveMode === 'log' ? '?log=1' : ''));
+    live.source = es;
+    es.onopen = function () { live.connected = true; showLiveState(); };
+    es.onerror = function () {
+      live.connected = false;
+      showLiveState();
+      // closed for good (204: the live log is off, or the session ended): the browser does not try again, the page reloads by the clock instead
+      if (es.readyState === 2) { live.source = null; }
+    };
+    es.addEventListener('state', function () { if (liveMode === 'state') { scheduleSoftRefresh(); } });
+    es.addEventListener('log', function (e) { if (liveMode === 'log') { onLogEntry(JSON.parse(e.data)); } });
+  }
+
+  function scheduleSoftRefresh() {
+    clearTimeout(live.timer);
+    live.timer = setTimeout(softRefresh, 700); // several changes of one pass come as one refresh
+  }
+
+  // Reads the page again and puts its content (and the counts of the menu) in place: no flash, the scroll position stays.
+  function softRefresh() {
+    if (document.hidden || connection.offline || $('dialog[open]') || $('.mat-menu:not([hidden])')) { live.dirty = true; return; }
+    live.dirty = false;
+    fetch(location.href, { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok && !r.redirected ? r.text() : null; })
+      .then(function (html) {
+        if (!html) { return; }
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var fresh = doc.getElementById('main');
+        var freshNav = doc.querySelector('.mat-nav__list');
+        var nav = $('.mat-nav__list');
+        if (!fresh || !main) { return; }
+        main.innerHTML = fresh.innerHTML;
+        if (freshNav && nav) { nav.innerHTML = freshNav.innerHTML; }
+        showLiveState();
+        if (window.MatUi && window.MatUi.refresh) { window.MatUi.refresh(main); }
+      })
+      .catch(function () { /* the next change or the connection check tries again */ });
+  }
+
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && live.dirty) { softRefresh(); } });
+
+  var LEVEL_PILLS = { Error: 'mat-pill mat-pill--error', Warn: 'mat-pill mat-pill--warn', Update: 'mat-pill mat-pill--accent', Info: 'mat-pill mat-pill--info' };
+
+  function cell(label, text, cls) {
+    var td = document.createElement('td');
+    td.setAttribute('data-label', label);
+    if (cls) { td.className = cls; }
+    td.textContent = text;
+    return td;
+  }
+
+  // A new entry of the log: on top of the table while it shows the newest entries unfiltered; otherwise counted, and shown with the next reload.
+  function onLogEntry(entry) {
+    var table = $('[data-live-table]');
+    if (live.paused || !table) {
+      live.waiting++;
+      $$('[data-live-waiting]').forEach(function (el) { el.hidden = false; el.textContent = live.waiting === 1 ? '1 new entry' : live.waiting + ' new entries'; });
+      return;
+    }
+    var row = document.createElement('tr');
+    row.className = 'md-row-new';
+    row.appendChild(cell('Time', String(entry.time || '').replace('T', ' ').slice(0, 19), 'mat-mono mat-nowrap'));
+    var level = document.createElement('td');
+    level.setAttribute('data-label', 'Level');
+    var pill = document.createElement('span');
+    pill.className = LEVEL_PILLS[entry.level] || 'mat-pill mat-pill--plain';
+    pill.textContent = entry.level;
+    level.appendChild(pill);
+    row.appendChild(level);
+    row.appendChild(cell('Source', entry.source, 'mat-hide-sm mat-mono'));
+    row.appendChild(cell('Message', entry.message));
+    var body = table.tBodies[0];
+    body.insertBefore(row, body.firstChild);
+    var max = parseInt(table.getAttribute('data-live-table'), 10) || 50;
+    while (body.rows.length > max) { body.deleteRow(body.rows.length - 1); }
+  }
+
+  document.addEventListener('click', function (e) {
+    var toggle = e.target.closest('[data-live-toggle]');
+    if (!toggle) { return; }
+    live.paused = !live.paused;
+    showLiveState();
+    if (!live.paused && live.waiting > 0) { location.reload(); }
+  });
+
+  // An empty log page has no table yet: the first entry reloads it.
+  if (liveMode === 'log' && !$('[data-live-table]') && !$('[data-live-filtered]')) {
+    onLogEntry = function () { location.reload(); };
+  }
+
+  startLive();
+  showLiveState();
+
   // ------------------------------------------------------------------ pages that keep themselves current
 
   var auto = $('[data-autorefresh]');
@@ -179,7 +293,7 @@
   if (every > 0) {
     var lastLoad = Date.now();
     var refresh = function () {
-      if (document.hidden || connection.offline || $('dialog[open]')) { return; }
+      if (document.hidden || connection.offline || $('dialog[open]') || live.connected) { return; }
       location.reload();
     };
     setInterval(function () { if (Date.now() - lastLoad >= every) { refresh(); } }, 5000);
