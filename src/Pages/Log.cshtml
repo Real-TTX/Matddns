@@ -9,7 +9,7 @@
 
 @section TopbarActions {
     <span class="mat-pill mat-pill--ok md-live" data-live-state hidden>Live</span>
-    <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon" data-live-toggle aria-pressed="false" aria-label="Pause" data-tip="Pause" hidden><icon name="pause" /></button>
+    <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon" data-live-toggle aria-label="Pause" data-tip="Pause" hidden><icon name="pause" /></button>
     <a class="mat-btn mat-btn--ghost mat-btn--icon" href="/System?tab=log" aria-label="Log settings" data-tip="Log settings"><icon name="settings" /></a>
 }
 
@@ -48,16 +48,17 @@
     {
         <div class="mat-table-wrap">
             <table class="mat-table" @(Model.FollowsLive ? Html.Raw("data-live-table=\"50\"") : null)>
-                <caption class="mat-sr-only">Log entries (times in UTC)</caption>
-                <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Level</th><th scope="col" class="mat-hide-sm">Source</th><th scope="col">Message</th></tr></thead>
+                <caption class="mat-sr-only">Log entries</caption>
+                <thead><tr><th scope="col">Time</th><th scope="col">Level</th><th scope="col">Sender</th><th scope="col">Message</th></tr></thead>
                 <tbody>
                 @foreach (var e in list.Items)
                 {
+                    var line = Model.Line(e);
                     <tr>
-                        <td data-label="Time" class="mat-mono mat-nowrap">@e.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td data-label="Time" class="mat-mono mat-nowrap">@Tz.Time(e.Timestamp, seconds: true)</td>
                         <td data-label="Level"><span class="@LogModel.LevelPill(e.Level)">@e.Level</span></td>
-                        <td data-label="Source" class="mat-hide-sm mat-mono">@e.Source</td>
-                        <td data-label="Message">@e.Message</td>
+                        <td data-label="Sender" class="md-log-sender" title="@line.Sender">@if (line.Href != null) { <a href="@line.Href">@line.Sender</a> } else { @line.Sender }</td>
+                        <td data-label="Message" class="mat-table__primary"><span class="md-log-message">@line.Message</span></td>
                     </tr>
                 }
                 </tbody>

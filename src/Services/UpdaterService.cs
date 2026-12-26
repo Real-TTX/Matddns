@@ -20,6 +20,7 @@ public class UpdaterService : BackgroundService
     private readonly ReachabilityChecker _reach;
     private readonly HistoryService _history;
     private readonly NotificationService _notify;
+    private readonly SourceAttempts _attempts;
 
     // one evaluation pass at a time: the periodic loop and an on-demand run (management API) never overlap
     private readonly SemaphoreSlim _pass = new(1, 1);
@@ -97,7 +98,8 @@ public class UpdaterService : BackgroundService
         SourceResolver resolver,
         ReachabilityChecker reach,
         HistoryService history,
-        NotificationService notify)
+        NotificationService notify,
+        SourceAttempts attempts)
     {
         _config = config;
         _log = log;
@@ -112,6 +114,7 @@ public class UpdaterService : BackgroundService
         _reach = reach;
         _history = history;
         _notify = notify;
+        _attempts = attempts;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -255,9 +258,11 @@ public class UpdaterService : BackgroundService
     {
         var cfg = _config.Current;
         var now = DateTime.UtcNow;
+        _attempts.Keep(cfg.Sources.Select(g => g.Id));
 
         foreach (var group in cfg.Sources)
         {
+            if (_attempts.TakeAsked(group.Id)) _emptyAttempts.TryRemove(group.Id, out _);
             var interval = Math.Max(group.IntervalSeconds, 15); // never poll a network source more often than the 15s loop
             if (!SourceDue(group, now, interval, _emptyAttempts.GetValueOrDefault(group.Id))) continue;
             if (group.Entries.Count == 0) _emptyAttempts[group.Id] = now;
@@ -324,6 +329,16 @@ public class UpdaterService : BackgroundService
     internal static string Fingerprint(Rule rule)
         => $"{rule.LastResult};{rule.LastError};{rule.LastValue};{rule.LastUsedSourceId};{rule.FailCount};{rule.LastChange:O};{rule.LastSourceSignature}";
 
+    // A source that did not answer: in the log once, when that is news; the same again only as Debug, so one broken source does not bury the rest.
+    private void SourceFailed(SourceGroup group, LogLevel level, string message, string error)
+        => _log.Log(_attempts.Failed(group.Id, error) ? level : LogLevel.Debug, $"src:{group.Name}", message);
+
+    private void SourceAnswered(SourceGroup group, string details)
+    {
+        if (_attempts.Answered(group.Id)) _log.Log(LogLevel.Info, $"src:{group.Name}", $"{group.Name} answers again.");
+        _log.Log(LogLevel.Debug, $"src:{group.Name}", details);
+    }
+
     private void MarkEntriesFailed(string groupId, string error) =>
         MutateGroup(groupId, g =>
         {
@@ -364,10 +379,8 @@ public class UpdaterService : BackgroundService
             error = ApplyPublicIp(entry, ip, ipv6);
             entry.LastChecked = DateTime.UtcNow;
         });
-        if (error == null)
-            _log.Log(LogLevel.Debug, $"src:{group.Name}", $"Public IP v4={ip ?? "-"} v6={ipv6 ?? "-"}");
-        else
-            _log.Log(LogLevel.Warn, $"src:{group.Name}", $"public IP: {error}");
+        if (error == null) SourceAnswered(group, $"Public IP v4={ip ?? "-"} v6={ipv6 ?? "-"}");
+        else SourceFailed(group, LogLevel.Warn, $"public IP: {error}", error);
     }
 
     /// <summary>
@@ -406,13 +419,13 @@ public class UpdaterService : BackgroundService
         try { wans = await _unifi.GetWansAsync(settings, ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _log.Log(LogLevel.Error, $"src:{group.Name}", $"UniFi: {ex.Message}");
+            SourceFailed(group, LogLevel.Error, $"UniFi: {ex.Message}", ex.Message);
             MarkEntriesFailed(group.Id, ex.Message);
             return;
         }
 
         WriteWanEntries(group.Id, wans);
-        _log.Log(LogLevel.Debug, $"src:{group.Name}",
+        SourceAnswered(group,
             $"UniFi WANs: {string.Join(", ", wans.Select(w => $"{(string.IsNullOrEmpty(w.DisplayName) ? w.Name : w.DisplayName)} [{w.Name}]={(w.Up ? (w.Ip ?? "no-ip") : "down")}"))}");
     }
 
@@ -450,7 +463,7 @@ public class UpdaterService : BackgroundService
         try { hosts = await _unifiCloud.ListHostsAsync(settings.ApiKey, ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _log.Log(LogLevel.Error, $"src:{group.Name}", $"UniFi Cloud: {ex.Message}");
+            SourceFailed(group, LogLevel.Error, $"UniFi Cloud: {ex.Message}", ex.Message);
             MarkEntriesFailed(group.Id, ex.Message);
             return;
         }
@@ -474,7 +487,7 @@ public class UpdaterService : BackgroundService
                 }
             }
         });
-        _log.Log(LogLevel.Debug, $"src:{group.Name}",
+        SourceAnswered(group,
             $"UniFi Cloud: {string.Join(", ", group.Entries.Select(e => $"{e.Label}={(byId.TryGetValue(e.InterfaceName ?? "", out var h) ? (h.Ipv4 ?? h.Ipv6 ?? "no-ip") : "missing")}"))}");
     }
 
@@ -484,7 +497,7 @@ public class UpdaterService : BackgroundService
         try { remote = await _matddns.PullAsync(peer, ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _log.Log(LogLevel.Error, $"src:{group.Name}", $"Matddns peer: {ex.Message}");
+            SourceFailed(group, LogLevel.Error, $"Matddns peer: {ex.Message}", ex.Message);
             MarkEntriesFailed(group.Id, ex.Message);
             return;
         }
@@ -509,7 +522,7 @@ public class UpdaterService : BackgroundService
                 e.LastError = "not on remote";
             }
         });
-        _log.Log(LogLevel.Debug, $"src:{group.Name}", $"Matddns peer: {remote.Count} entr{(remote.Count == 1 ? "y" : "ies")}");
+        SourceAnswered(group, $"Matddns peer: {remote.Count} entr{(remote.Count == 1 ? "y" : "ies")}");
     }
 
     private void RefreshStatic(SourceGroup group) =>
@@ -536,10 +549,8 @@ public class UpdaterService : BackgroundService
             ? (string.IsNullOrWhiteSpace(host) ? "no hostname configured" : "could not resolve")
             : null;
         WriteSingleEntry(group.Id, string.IsNullOrWhiteSpace(host) ? "DNS lookup" : host, v4, v6, error);
-        if (v4 != null || v6 != null)
-            _log.Log(LogLevel.Debug, $"src:{group.Name}", $"DNS {host} v4={v4 ?? "-"} v6={v6 ?? "-"}");
-        else
-            _log.Log(LogLevel.Warn, $"src:{group.Name}", $"could not resolve {host}");
+        if (error == null) SourceAnswered(group, $"DNS {host} v4={v4 ?? "-"} v6={v6 ?? "-"}");
+        else SourceFailed(group, LogLevel.Warn, $"could not resolve {host}", error);
     }
 
     private async Task RefreshFritzboxAsync(SourceGroup group, FritzboxSettings settings, CancellationToken ct)
@@ -551,8 +562,8 @@ public class UpdaterService : BackgroundService
 
         // on a failed read keep the last known addresses
         WriteSingleEntry(group.Id, "FRITZ!Box WAN", v4, v6, error ?? ((v4 == null && v6 == null) ? "no IP" : null), updateAddresses: error == null);
-        if (error == null) _log.Log(LogLevel.Debug, $"src:{group.Name}", $"FRITZ!Box v4={v4 ?? "-"} v6={v6 ?? "-"}");
-        else _log.Log(LogLevel.Error, $"src:{group.Name}", $"FRITZ!Box: {error}");
+        if (error == null) SourceAnswered(group, $"FRITZ!Box v4={v4 ?? "-"} v6={v6 ?? "-"}");
+        else SourceFailed(group, LogLevel.Error, $"FRITZ!Box: {error}", error);
     }
 
     // ---- rules ----

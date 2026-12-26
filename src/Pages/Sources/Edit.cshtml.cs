@@ -1,7 +1,6 @@
-using System.Net;
-using System.Net.Sockets;
 using Matddns.Models;
 using Matddns.Services;
+using Matddns.Support;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 
@@ -16,8 +15,9 @@ public class EditModel : PageModel
     private readonly FritzboxClient _fritz;
     private readonly UnifiCloudClient _unifiCloud;
     private readonly MatddnsClient _matddns;
+    private readonly SourceAttempts _attempts;
 
-    public EditModel(ConfigService config, UnifiClient unifi, PublicIpClient publicIp, DnsLookupClient dns, FritzboxClient fritz, UnifiCloudClient unifiCloud, MatddnsClient matddns)
+    public EditModel(ConfigService config, UnifiClient unifi, PublicIpClient publicIp, DnsLookupClient dns, FritzboxClient fritz, UnifiCloudClient unifiCloud, MatddnsClient matddns, SourceAttempts attempts)
     {
         _config = config;
         _unifi = unifi;
@@ -26,158 +26,92 @@ public class EditModel : PageModel
         _fritz = fritz;
         _unifiCloud = unifiCloud;
         _matddns = matddns;
+        _attempts = attempts;
     }
 
     public SourceGroup? Group { get; private set; }
-    public bool IsNew => Group == null;
-    public string BaseUrl { get; private set; } = "";
-    public Rule? DynamicRule { get; private set; }   // a dynamic rule pointing at this source, if any
 
-    // UniFi-cloud gateway picker: all gateways the key can see, minus the ones already added.
-    public List<UnifiCloudClient.HostInfo> AvailableGateways { get; private set; } = new();
-    public string? GatewayError { get; private set; }
+    /// <summary>What the form shows: the saved source, or what was typed when the form comes back.</summary>
+    public SourceForm Form { get; private set; } = SourceForm.Of(null);
+
+    /// <summary>How the last question to the source ended; null = not asked since the start.</summary>
+    public SourceAttempt? Attempt => Group == null ? null : _attempts.Of(Group.Id);
+    public bool IsNew => Group == null;
+
+    /// <summary>Where the browser reached Matddns: what the router needs too, unless it is this very machine.</summary>
+    public string BaseUrl => $"{Request.Scheme}://{Request.Host}";
+    public bool OpenedLocally => Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]" or "::1";
+
+    /// <summary>A dynamic rule pointing at this source, if any.</summary>
+    public Rule? DynamicRule => Group == null ? null : _config.Current.Rules.FirstOrDefault(r => r.Dynamic && r.DynamicSourceId == Group.Id);
+
+    /// <summary>What "Test connection" found: whether the source answered, with its addresses or the reason.</summary>
+    public sealed record TestOutcome(bool Ok, string Title, string? Details = null);
+
+    public TestOutcome? Test { get; private set; }
 
     [TempData] public string? Notice { get; set; }
     [TempData] public string? Error { get; set; }
-    [TempData] public string? TestResult { get; set; }
-    [TempData] public bool TestOk { get; set; }
 
-    public async Task<IActionResult> OnGetAsync(string? id, CancellationToken ct)
+    public IActionResult OnGet(string? id)
     {
-        BaseUrl = $"{Request.Scheme}://{Request.Host}";
         if (!string.IsNullOrEmpty(id))
         {
-            var cfg = _config.Current;
-            Group = cfg.Sources.FirstOrDefault(g => g.Id == id);
-            if (Group == null) { Error = "Source not found."; return RedirectToPage("Index"); }
-            DynamicRule = cfg.Rules.FirstOrDefault(r => r.Dynamic && r.DynamicSourceId == id);
-
-            if (Group.Kind == SourceKind.UnifiCloud && !string.IsNullOrWhiteSpace(Group.UnifiCloud?.ApiKey))
-            {
-                try
-                {
-                    var added = Group.Entries.Select(e => e.InterfaceName).Where(x => x != null).ToHashSet();
-                    var all = await _unifiCloud.ListHostsAsync(Group.UnifiCloud!.ApiKey, ct);
-                    AvailableGateways = all.Where(h => !added.Contains(h.Id)).ToList();
-                }
-                catch (Exception ex) { GatewayError = ex.Message; }
-            }
+            Group = Find(id);
+            if (Group == null) return Unknown();
+            Form = SourceForm.Of(Group);
         }
         return Page();
     }
 
-    public IActionResult OnPostCreate(string Name, SourceKind Kind, int IntervalSeconds,
-        string? UniUrl, string? UniSite, string? UniUser, string? UniPass, bool UniIgnoreCert = false,
-        string? StaticIp = null, string? StaticIpv6 = null, string? DnsHost = null,
-        string? FbUrl = null, string? FbUser = null, string? FbPass = null, bool FbIgnoreCert = false,
-        string? UcKey = null, string? MdUrl = null, string? MdToken = null)
-    {
-        if (string.IsNullOrWhiteSpace(Name)) { Error = "Enter a name."; return RedirectToPage("Edit"); }
-        if (InvalidUrl(Kind, UniUrl, FbUrl, MdUrl) is { } badUrl) { Error = badUrl; return RedirectToPage("Edit"); }
+    private SourceGroup? Find(string? id) => _config.Current.Sources.FirstOrDefault(g => g.Id == id);
 
-        var g = new SourceGroup
-        {
-            Name = Name.Trim(),
-            Kind = Kind,
-            // Push is push-driven (not polled) -> no interval; others clamp to a sane minimum.
-            IntervalSeconds = Kind == SourceKind.Push ? 0 : (IntervalSeconds < 15 ? 60 : IntervalSeconds)
-        };
-        if (Kind == SourceKind.Unifi)
-        {
-            g.Unifi = new UnifiSettings
-            {
-                BaseUrl = (UniUrl ?? "").Trim(),
-                Site = string.IsNullOrWhiteSpace(UniSite) ? "default" : UniSite!.Trim(),
-                Username = UniUser ?? "",
-                Password = UniPass ?? "",
-                IgnoreCertificate = UniIgnoreCert
-            };
-            // WAN entries are created automatically on the first successful fetch.
-        }
-        else if (Kind == SourceKind.Static)
-        {
-            var ip = (StaticIp ?? "").Trim();
-            var ipv6 = (StaticIpv6 ?? "").Trim();
-            var invalid = InvalidStaticAddress(ip, ipv6);
-            if (invalid != null) { Error = invalid; return RedirectToPage("Edit"); }
-            g.Static = new StaticSettings { Ip = ip, Ipv6 = ipv6 };
-            g.Entries.Add(new SourceEntry
-            {
-                Label = "Static IP",
-                CurrentIp = string.IsNullOrEmpty(ip) ? null : ip,
-                CurrentIpv6 = string.IsNullOrEmpty(ipv6) ? null : ipv6,
-                LastChecked = DateTime.UtcNow
-            });
-        }
-        else if (Kind == SourceKind.Push)
-        {
-            g.Push = new PushSettings { Token = PushReceiver.NewToken() };
-            g.Entries.Add(new SourceEntry { Label = "Pushed IP" });
-        }
-        else if (Kind == SourceKind.Dns)
-        {
-            var host = (DnsHost ?? "").Trim();
-            g.Dns = new DnsSettings { Hostname = host };
-            g.Entries.Add(new SourceEntry { Label = string.IsNullOrEmpty(host) ? "DNS lookup" : host });
-        }
-        else if (Kind == SourceKind.Fritzbox)
-        {
-            g.Fritzbox = new FritzboxSettings
-            {
-                BaseUrl = string.IsNullOrWhiteSpace(FbUrl) ? "http://fritz.box:49000" : FbUrl!.Trim(),
-                Username = FbUser ?? "",
-                Password = FbPass ?? "",
-                IgnoreCertificate = FbIgnoreCert
-            };
-            g.Entries.Add(new SourceEntry { Label = "FRITZ!Box WAN" });
-        }
-        else if (Kind == SourceKind.UnifiCloud)
-        {
-            g.UnifiCloud = new UnifiCloudSettings { ApiKey = (UcKey ?? "").Trim() };
-            // gateways are added on the edit page after the key is saved.
-        }
-        else if (Kind == SourceKind.Matddns)
-        {
-            g.Matddns = new MatddnsLinkSettings { BaseUrl = (MdUrl ?? "").Trim(), Token = (MdToken ?? "").Trim() };
-            // entries are mirrored from the peer on the first successful pull.
-        }
-        else
-        {
-            g.Entries.Add(new SourceEntry { Label = "Public IP" });
-        }
+    private IActionResult Unknown()
+    {
+        Error = "Source not found.";
+        return RedirectToPage("Index");
+    }
+
+    // The page again with everything that was typed: a value was refused, or the connection was tested.
+    private IActionResult Again(SourceForm form)
+    {
+        Form = form;
+        Form.FillUnposted();
+        return Page();
+    }
+
+    public IActionResult OnPostCreate(SourceForm form)
+    {
+        form.Check(null, ModelState);
+        if (!ModelState.IsValid) return Again(form);
+
+        var g = new SourceGroup { Kind = form.Kind };
+        form.ApplyTo(g);
         _config.Mutate(c => c.Sources.Add(g));
-        Notice = Kind switch
+        if (g.Kind == SourceKind.UnifiCloud)
         {
-            SourceKind.Unifi => "Created – use \"Test connection\"; the WAN entries appear automatically on first fetch.",
-            SourceKind.UnifiCloud => "Created – pick the gateways to track below.",
-            SourceKind.Push => "Created – configure the update URL shown below in your device/router.",
-            _ => "Created."
-        };
+            Notice = $"Source {g.Name} saved. Now add a gateway.";
+            return RedirectToPage("Gateway", new { source = g.Id });
+        }
+        Notice = g.Kind == SourceKind.Push ? $"Source {g.Name} saved. Now set up your router." : $"Source {g.Name} saved.";
         return RedirectToPage("Edit", new { id = g.Id });
     }
 
-    // Error message if the address this kind of source calls is not an http(s) URL, otherwise null (an empty FRITZ!Box address is the default one).
-    private static string? InvalidUrl(SourceKind kind, string? uniUrl, string? fbUrl, string? mdUrl) => kind switch
+    public IActionResult OnPostSave(SourceForm form)
     {
-        SourceKind.Unifi when !InputCheck.IsHttpUrl(uniUrl) => "Enter the address of the UniFi console, for example https://192.168.1.1.",
-        SourceKind.Fritzbox when !string.IsNullOrWhiteSpace(fbUrl) && !InputCheck.IsHttpUrl(fbUrl) => "Enter the address of the FRITZ!Box, for example http://fritz.box:49000.",
-        SourceKind.Matddns when !InputCheck.IsHttpUrl(mdUrl) => "Enter the address of the peer, for example https://dyndns.example.com.",
-        _ => null
-    };
+        Group = Find(form.Id);
+        if (Group == null) return Unknown();
+        form.Kind = Group.Kind; // the kind of a source never changes
+        form.Check(Group, ModelState);
+        if (!ModelState.IsValid) return Again(form);
 
-    private static void RequireUrl(string url)
-    {
-        if (!InputCheck.IsHttpUrl(url)) throw new InvalidOperationException($"'{url}' is not an http(s) address.");
-    }
-
-    // Error message if a non-empty static address isn't a valid IPv4 / IPv6 address, otherwise null.
-    private static string? InvalidStaticAddress(string ipv4, string ipv6)
-    {
-        if (ipv4.Length > 0 && !(IPAddress.TryParse(ipv4, out var a4) && a4.AddressFamily == AddressFamily.InterNetwork))
-            return $"'{ipv4}' is not a valid IPv4 address";
-        if (ipv6.Length > 0 && !(IPAddress.TryParse(ipv6, out var a6) && a6.AddressFamily == AddressFamily.InterNetworkV6))
-            return $"'{ipv6}' is not a valid IPv6 address";
-        return null;
+        _config.Mutate(c =>
+        {
+            if (c.Sources.FirstOrDefault(x => x.Id == form.Id) is { } g) form.ApplyTo(g);
+        });
+        _attempts.AskAgain(Group.Id);
+        Notice = $"Source {NameOf(Group.Id)} saved.";
+        return RedirectToPage("Edit", new { id = Group.Id });
     }
 
     public IActionResult OnPostRegenerateToken(string Id)
@@ -187,91 +121,13 @@ public class EditModel : PageModel
             var g = c.Sources.FirstOrDefault(x => x.Id == Id);
             if (g?.Push != null) g.Push.Token = PushReceiver.NewToken();
         });
-        Notice = "New token generated – update your device.";
-        return RedirectToPage("Edit", new { id = Id });
-    }
-
-    public IActionResult OnPostSave(string Id, string Name, int IntervalSeconds,
-        string? UniUrl, string? UniSite, string? UniUser, string? UniPass, bool UniIgnoreCert = false,
-        string? StaticIp = null, string? StaticIpv6 = null, string? DnsHost = null,
-        string? FbUrl = null, string? FbUser = null, string? FbPass = null, bool FbIgnoreCert = false,
-        string? UcKey = null, string? MdUrl = null, string? MdToken = null)
-    {
-        var storedKind = _config.Read(c => c.Sources.FirstOrDefault(x => x.Id == Id)?.Kind);
-        if (storedKind is { } k && InvalidUrl(k, UniUrl, FbUrl, MdUrl) is { } badUrl) { Error = badUrl; return RedirectToPage("Edit", new { id = Id }); }
-        if (storedKind == SourceKind.Static)
-        {
-            var invalid = InvalidStaticAddress((StaticIp ?? "").Trim(), (StaticIpv6 ?? "").Trim());
-            if (invalid != null) { Error = invalid; return RedirectToPage("Edit", new { id = Id }); }
-        }
-
-        _config.Mutate(c =>
-        {
-            var g = c.Sources.FirstOrDefault(x => x.Id == Id);
-            if (g == null) return;
-            if (!string.IsNullOrWhiteSpace(Name)) g.Name = Name.Trim();
-            if (g.Kind == SourceKind.Push) g.IntervalSeconds = 0; // push-driven, never polled
-            else if (IntervalSeconds >= 15) g.IntervalSeconds = IntervalSeconds;
-            if (g.Kind == SourceKind.Unifi)
-            {
-                g.Unifi ??= new UnifiSettings();
-                g.Unifi.BaseUrl = (UniUrl ?? "").Trim();
-                g.Unifi.Site = string.IsNullOrWhiteSpace(UniSite) ? "default" : UniSite!.Trim();
-                g.Unifi.Username = UniUser ?? "";
-                if (!string.IsNullOrEmpty(UniPass)) g.Unifi.Password = UniPass; // empty = unchanged
-                g.Unifi.IgnoreCertificate = UniIgnoreCert;
-            }
-            else if (g.Kind == SourceKind.Static)
-            {
-                g.Static ??= new StaticSettings();
-                g.Static.Ip = (StaticIp ?? "").Trim();
-                g.Static.Ipv6 = (StaticIpv6 ?? "").Trim();
-                var e = g.Entries.FirstOrDefault();
-                if (e == null) { e = new SourceEntry { Label = "Static IP" }; g.Entries.Add(e); }
-                e.CurrentIp = string.IsNullOrEmpty(g.Static.Ip) ? null : g.Static.Ip;
-                e.CurrentIpv6 = string.IsNullOrEmpty(g.Static.Ipv6) ? null : g.Static.Ipv6;
-                e.LastChecked = DateTime.UtcNow;
-                e.LastError = null;
-            }
-            else if (g.Kind == SourceKind.Dns)
-            {
-                g.Dns ??= new DnsSettings();
-                g.Dns.Hostname = (DnsHost ?? "").Trim();
-                var e = g.Entries.FirstOrDefault();
-                if (e == null) { e = new SourceEntry(); g.Entries.Add(e); }
-                e.Label = string.IsNullOrEmpty(g.Dns.Hostname) ? "DNS lookup" : g.Dns.Hostname;
-                e.LastChecked = null; // force a re-resolve on the next poll
-            }
-            else if (g.Kind == SourceKind.Fritzbox)
-            {
-                g.Fritzbox ??= new FritzboxSettings();
-                g.Fritzbox.BaseUrl = string.IsNullOrWhiteSpace(FbUrl) ? "http://fritz.box:49000" : FbUrl!.Trim();
-                g.Fritzbox.Username = FbUser ?? "";
-                if (!string.IsNullOrEmpty(FbPass)) g.Fritzbox.Password = FbPass; // empty = unchanged
-                g.Fritzbox.IgnoreCertificate = FbIgnoreCert;
-                var e = g.Entries.FirstOrDefault();
-                if (e != null) e.LastChecked = null; // re-fetch on next poll
-            }
-            else if (g.Kind == SourceKind.UnifiCloud)
-            {
-                g.UnifiCloud ??= new UnifiCloudSettings();
-                if (!string.IsNullOrEmpty(UcKey)) g.UnifiCloud.ApiKey = UcKey.Trim(); // empty = unchanged
-                foreach (var en in g.Entries) en.LastChecked = null; // re-fetch on next poll
-            }
-            else if (g.Kind == SourceKind.Matddns)
-            {
-                g.Matddns ??= new MatddnsLinkSettings();
-                g.Matddns.BaseUrl = (MdUrl ?? "").Trim();
-                if (!string.IsNullOrEmpty(MdToken)) g.Matddns.Token = MdToken.Trim(); // empty = unchanged
-                foreach (var en in g.Entries) en.LastChecked = null; // re-pull on next poll
-            }
-        });
-        Notice = "Saved";
+        Notice = "New token created. Enter it in your router.";
         return RedirectToPage("Edit", new { id = Id });
     }
 
     public IActionResult OnPostDelete(string Id)
     {
+        var name = NameOf(Id);
         _config.Mutate(c =>
         {
             var g = c.Sources.FirstOrDefault(x => x.Id == Id);
@@ -279,54 +135,24 @@ public class EditModel : PageModel
             c.Sources.Remove(g);
             c.DropSourceEntries(g.Entries.Select(e => e.Id).ToHashSet());
         });
-        Notice = "Source deleted.";
+        Notice = $"Source {name} deleted.";
         return RedirectToPage("Index");
     }
 
-    public async Task<IActionResult> OnPostAddGatewayAsync(string Id, string HostId, string? Alias, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(HostId)) { Error = "Select a gateway."; return RedirectToPage("Edit", new { id = Id }); }
-        var g = _config.Current.Sources.FirstOrDefault(x => x.Id == Id);
-        if (g == null) { Error = "Source not found."; return RedirectToPage("Index"); }
-        if (g.Entries.Any(e => e.InterfaceName == HostId)) { Notice = "Gateway already added"; return RedirectToPage("Edit", new { id = Id }); }
+    // What the messages call the source.
+    private string NameOf(string id) => _config.Read(c => c.Sources.FirstOrDefault(x => x.Id == id)?.Name) ?? "";
 
-        // resolve the current name + IP so the entry shows immediately; the updater keeps the IP fresh afterwards
-        var label = (Alias ?? "").Trim();
-        string? v4 = null, v6 = null;
-        try
-        {
-            var h = (await _unifiCloud.ListHostsAsync(g.UnifiCloud?.ApiKey ?? "", ct)).FirstOrDefault(x => x.Id == HostId);
-            if (h != null) { if (string.IsNullOrEmpty(label)) label = h.Name; v4 = h.Ipv4; v6 = h.Ipv6; }
-        }
-        catch { /* key/connectivity issue — add anyway, the updater fills it in */ }
-        if (string.IsNullOrEmpty(label)) label = HostId;
-
-        _config.Mutate(c =>
-        {
-            var grp = c.Sources.FirstOrDefault(x => x.Id == Id);
-            if (grp == null || grp.Entries.Any(e => e.InterfaceName == HostId)) return;
-            grp.Entries.Add(new SourceEntry
-            {
-                InterfaceName = HostId,
-                Label = label,
-                CurrentIp = v4,
-                CurrentIpv6 = v6,
-                LastChecked = DateTime.UtcNow
-            });
-        });
-        Notice = "Gateway added";
-        return RedirectToPage("Edit", new { id = Id });
-    }
-
+    /// <summary>Removes a WAN that the console no longer has (one that is still there comes back with the next answer).</summary>
     public IActionResult OnPostDeleteEntry(string Id, string EntryId)
     {
+        var label = _config.Read(c => c.Sources.FirstOrDefault(x => x.Id == Id)?.Entries.FirstOrDefault(e => e.Id == EntryId)?.Label) ?? "";
         _config.Mutate(c =>
         {
             var g = c.Sources.FirstOrDefault(x => x.Id == Id);
             g?.Entries.RemoveAll(e => e.Id == EntryId);
             c.DropSourceEntries([EntryId]);
         });
-        Notice = "Entry removed";
+        Notice = $"{label} removed.";
         return RedirectToPage("Edit", new { id = Id });
     }
 
@@ -338,96 +164,57 @@ public class EditModel : PageModel
             if (g == null) return;
             foreach (var e in g.Entries) e.LastChecked = null;
         });
-        Notice = "Check triggered – status updates in a few seconds.";
+        _attempts.AskAgain(Id);
+        Notice = $"Source {NameOf(Id)} is checked in a few seconds.";
         return RedirectToPage("Edit", new { id = Id });
     }
 
-    public async Task<IActionResult> OnPostTestAsync(string Id, CancellationToken ct,
-        string? UniUrl, string? UniSite, string? UniUser, string? UniPass, bool UniIgnoreCert = false,
-        string? DnsHost = null,
-        string? FbUrl = null, string? FbUser = null, string? FbPass = null, bool FbIgnoreCert = false,
-        string? MdUrl = null, string? MdToken = null)
+    /// <summary>Asks the source with what is in the form now, saved or not. An empty secret is the stored one; nothing is saved.</summary>
+    public async Task<IActionResult> OnPostTestAsync(SourceForm form, CancellationToken ct)
     {
-        var g = _config.Current.Sources.FirstOrDefault(x => x.Id == Id);
-        if (g == null) { Error = "Source not found."; return RedirectToPage("Index"); }
+        if (!string.IsNullOrEmpty(form.Id))
+        {
+            Group = Find(form.Id);
+            if (Group == null) return Unknown();
+            form.Kind = Group.Kind;
+        }
+        form.CheckConnection(Group, ModelState);
+        if (!ModelState.IsValid || !SourceForm.IsTestable(form.Kind)) return Again(form);
 
-        try
+        try { Test = await AskAsync(form, ct); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            if (g.Kind == SourceKind.Unifi)
-            {
-                // test against the currently entered values; empty password = use the stored one
-                var probe = new UnifiSettings
-                {
-                    BaseUrl = string.IsNullOrWhiteSpace(UniUrl) ? (g.Unifi?.BaseUrl ?? "") : UniUrl.Trim(),
-                    Site = string.IsNullOrWhiteSpace(UniSite) ? (g.Unifi?.Site ?? "default") : UniSite.Trim(),
-                    Username = string.IsNullOrWhiteSpace(UniUser) ? (g.Unifi?.Username ?? "") : UniUser,
-                    Password = string.IsNullOrEmpty(UniPass) ? (g.Unifi?.Password ?? "") : UniPass,
-                    IgnoreCertificate = UniIgnoreCert
-                };
-                RequireUrl(probe.BaseUrl);
-                var wans = await _unifi.GetWansAsync(probe, ct);
-                if (wans.Count == 0)
-                {
-                    TestOk = false;
-                    TestResult = "Connection & login ok, but no WAN interfaces found. Check the site name.";
-                }
-                else
-                {
-                    TestOk = true;
-                    TestResult = "OK – WANs found: " +
-                        string.Join(", ", wans.Select(w =>
-                            $"{(string.IsNullOrEmpty(w.DisplayName) ? w.Name : w.DisplayName)} [{w.Name}{(string.IsNullOrEmpty(w.Ifname) ? "" : "/" + w.Ifname)}]={(w.Up ? (w.Ip ?? "no lease") : "down")}"));
-                }
-            }
-            else if (g.Kind == SourceKind.Dns)
-            {
-                var host = string.IsNullOrWhiteSpace(DnsHost) ? (g.Dns?.Hostname ?? "") : DnsHost.Trim();
-                var (v4, v6) = await _dns.ResolveAsync(host, ct);
-                TestOk = v4 != null || v6 != null;
-                TestResult = TestOk
-                    ? $"OK – {host} → {string.Join(" / ", new[] { v4, v6 }.Where(x => x != null))}"
-                    : (string.IsNullOrWhiteSpace(host) ? "Enter a hostname first." : $"Could not resolve {host}.");
-            }
-            else if (g.Kind == SourceKind.Fritzbox)
-            {
-                var probe = new FritzboxSettings
-                {
-                    BaseUrl = string.IsNullOrWhiteSpace(FbUrl) ? (g.Fritzbox?.BaseUrl ?? "http://fritz.box:49000") : FbUrl.Trim(),
-                    Username = string.IsNullOrWhiteSpace(FbUser) ? (g.Fritzbox?.Username ?? "") : FbUser,
-                    Password = string.IsNullOrEmpty(FbPass) ? (g.Fritzbox?.Password ?? "") : FbPass,
-                    IgnoreCertificate = FbIgnoreCert
-                };
-                RequireUrl(probe.BaseUrl);
-                var w = await _fritz.GetWanAsync(probe, ct);
-                TestOk = w.Ipv4 != null || w.Ipv6 != null;
-                TestResult = TestOk ? $"OK – WAN {string.Join(" / ", new[] { w.Ipv4, w.Ipv6 }.Where(x => x != null))}" : "Connected, but no WAN IP returned.";
-            }
-            else if (g.Kind == SourceKind.Matddns)
-            {
-                var probe = new MatddnsLinkSettings
-                {
-                    BaseUrl = string.IsNullOrWhiteSpace(MdUrl) ? (g.Matddns?.BaseUrl ?? "") : MdUrl.Trim(),
-                    Token = string.IsNullOrWhiteSpace(MdToken) ? (g.Matddns?.Token ?? "") : MdToken.Trim()
-                };
-                RequireUrl(probe.BaseUrl);
-                var remote = await _matddns.PullAsync(probe, ct);
-                TestOk = remote.Count > 0;
-                TestResult = remote.Count == 0
-                    ? "Connected, but the peer returned no source entries."
-                    : "OK – peer entries: " + string.Join(", ", remote.Select(r => $"{r.Label}={r.Ipv4 ?? r.Ipv6 ?? "—"}"));
-            }
-            else
-            {
-                var ip = await _publicIp.GetPublicIpAsync(ct);
-                TestOk = ip != null;
-                TestResult = ip != null ? $"OK – public IP: {ip}" : "Could not determine public IP.";
-            }
+            var reason = Labels.SourceReason(ex.Message);
+            Test = new TestOutcome(false, reason, reason == ex.Message ? null : ex.Message);
         }
-        catch (Exception ex)
+        return Again(form);
+    }
+
+    private async Task<TestOutcome> AskAsync(SourceForm form, CancellationToken ct)
+    {
+        static string Found(params string?[] addresses) => string.Join(", ", addresses.Where(a => !string.IsNullOrEmpty(a)));
+        static TestOutcome Of(string addresses, string nothing) => addresses.Length > 0 ? new(true, "The connection works.", addresses) : new(false, nothing);
+
+        switch (form.Kind)
         {
-            TestOk = false;
-            TestResult = ex.Message;
+            case SourceKind.Unifi:
+                var wans = await _unifi.GetWansAsync(form.ToUnifi(Group), ct);
+                return Of(string.Join(", ", wans.Select(w => $"{(string.IsNullOrEmpty(w.DisplayName) ? w.Name : w.DisplayName)}: {(w.Up ? w.Ip ?? "no address" : "down")}")),
+                    "The console answers, but it has no WAN. Check the site.");
+            case SourceKind.UnifiCloud:
+                var gateways = await _unifiCloud.ListHostsAsync(form.ToCloud(Group).ApiKey, ct);
+                return Of(string.Join(", ", gateways.Select(h => $"{h.Name}: {h.Ipv4 ?? h.Ipv6 ?? "no address"}")), "The key works, but it sees no gateway.");
+            case SourceKind.Dns:
+                var (v4, v6) = await _dns.ResolveAsync(form.DnsHost!.Trim(), ct);
+                return Of(Found(v4, v6), $"{form.DnsHost.Trim()} has no address.");
+            case SourceKind.Fritzbox:
+                var wan = await _fritz.GetWanAsync(form.ToFritzbox(Group), ct);
+                return Of(Found(wan.Ipv4, wan.Ipv6), "The FRITZ!Box answers, but it has no public address.");
+            case SourceKind.Matddns:
+                var remote = await _matddns.PullAsync(form.ToPeer(Group), ct);
+                return Of(string.Join(", ", remote.Select(r => $"{r.Label}: {r.Ipv4 ?? r.Ipv6 ?? "no address"}")), "The other Matddns answers, but it has no source.");
+            default:
+                return Of(Found(await _publicIp.GetPublicIpAsync(ct)), "No public address was found.");
         }
-        return RedirectToPage("Edit", new { id = Id });
     }
 }

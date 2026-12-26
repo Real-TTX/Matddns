@@ -1,8 +1,8 @@
 @page
 @model SystemModel
 @{
-    ViewData["Title"] = "System";
-    ViewData["Crumbs"] = Crumbs.Of(("System", null));
+    ViewData["Title"] = "Settings";
+    ViewData["Crumbs"] = Crumbs.Of(("Settings", null));
     var g = Model.General;
     var lvl = g.MinLogLevel;
     var n = Model.Notifications;
@@ -15,8 +15,8 @@
     string? TabIndex(string tab) => Model.Tab == tab ? null : "-1";
 }
 
-<div data-tabs>
-    <div class="mat-tabs" role="tablist" aria-label="System">
+<div data-tabs data-tabs-query="tab">
+    <div class="mat-tabs" role="tablist" aria-label="Settings">
         @foreach (var (id, title) in SystemModel.Tabs)
         {
             <button type="button" class="mat-tab" role="tab" id="tab-@id" aria-controls="panel-@id" aria-selected="@Selected(id)" tabindex="@TabIndex(id)">@title</button>
@@ -31,7 +31,7 @@
                     <div class="mat-form__grid">
                         <mat-field label="Time zone" for-id="TimeZone" full="true">
                             <select id="TimeZone" name="TimeZone" class="mat-select">
-                                <option value="" selected="@(string.IsNullOrEmpty(g.TimeZone))">UTC</option>
+                                <option value="" selected="@(string.IsNullOrEmpty(g.TimeZone))">Time zone of the browser</option>
                                 @foreach (var z in Model.Zones)
                                 {
                                     <option value="@z.Id" selected="@(z.Id == g.TimeZone)">@z.Id</option>
@@ -87,19 +87,27 @@
                     </label>
 
                     <dl class="mat-kv">
-                        <dt>Log file</dt><dd class="mat-mono">/data/log.txt, @(string.Format("{0:N0}", Model.LogFileBytes / 1024)) KB</dd>
-                        <dt>History</dt><dd class="mat-mono">/data/history.jsonl, @Model.HistoryCount @(Model.HistoryCount == 1 ? "change" : "changes")</dd>
+                        <dt>Log file</dt>
+                        <dd class="md-copy">
+                            <span>@(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:N0}", Model.LogFileBytes / 1024)) KB <span class="mat-mono mat-muted mat-hide-sm">/data/log.txt</span></span>
+                            <button type="submit" form="clear-log" class="mat-btn mat-btn--ghost mat-btn--sm" data-confirm="Clear the log?" data-confirm-ok="Clear" data-confirm-danger><icon name="trash" /><span>Clear log</span></button>
+                        </dd>
+                        <dt>History</dt>
+                        <dd class="md-copy">
+                            <span>@Model.HistoryCount @(Model.HistoryCount == 1 ? "change" : "changes") <span class="mat-mono mat-muted mat-hide-sm">/data/history.jsonl</span></span>
+                            <button type="submit" form="clear-history" class="mat-btn mat-btn--ghost mat-btn--sm" data-confirm="Clear the history of IP changes?" data-confirm-ok="Clear" data-confirm-danger><icon name="trash" /><span>Clear history</span></button>
+                        </dd>
                     </dl>
                 </div>
             </div>
 
             <div class="mat-btn-row">
                 <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
-                <span class="mat-btn-row__spacer"></span>
-                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="ClearHistory" formnovalidate data-confirm="Delete the whole history of IP changes now? This cannot be undone." data-confirm-ok="Clear history"><icon name="trash" /><span>Clear history</span></button>
-                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Clear" formnovalidate data-confirm="Clear the entire log now? This cannot be undone." data-confirm-ok="Clear log"><icon name="trash" /><span>Clear log</span></button>
             </div>
         </form>
+        @* forms of their own, so that Enter in a field above saves and never clears *@
+        <form method="post" asp-page-handler="Clear" id="clear-log" hidden></form>
+        <form method="post" asp-page-handler="ClearHistory" id="clear-history" hidden></form>
     </div>
 
     <div class="mat-tabpanel" role="tabpanel" id="panel-region" aria-labelledby="tab-region" hidden="@(Model.Tab != "region")">
@@ -277,27 +285,23 @@
     <div class="mat-tabpanel" role="tabpanel" id="panel-backup" aria-labelledby="tab-backup" hidden="@(Model.Tab != "backup")">
         <div class="mat-stack">
             <div class="mat-card">
-                <div class="mat-card__head"><icon name="download" /><h2 class="mat-card__title">Export</h2></div>
+                <div class="mat-card__head"><icon name="download" /><h2 class="mat-card__title">Download a backup</h2></div>
                 <div class="mat-card__body mat-stack mat-stack--sm">
-                    <p>Sources, domain groups, rules and settings as one JSON file, <strong>with the provider credentials</strong>: keep it safe. Accounts are not in it.</p>
-                    <div><a class="mat-btn mat-btn--secondary" href="/System?handler=Export" download><icon name="download" /><span>Download the configuration</span></a></div>
+                    <p>The file contains passwords and tokens.</p>
+                    <div><a class="mat-btn mat-btn--secondary" href="/System?handler=Export" download><icon name="download" /><span>Download</span></a></div>
                 </div>
             </div>
 
-            <form method="post" asp-page-handler="Import" enctype="multipart/form-data" class="mat-form" novalidate>
-                <div class="mat-card">
-                    <div class="mat-card__head"><icon name="upload" /><h2 class="mat-card__title">Import</h2></div>
-                    <div class="mat-card__body mat-stack mat-stack--sm">
-                        <p>Replaces all sources, domain groups, rules and settings with those of an export or a <code>config.json</code>. The accounts stay.</p>
-                        <div class="mat-field">
-                            <label class="mat-label" for="ImportFile">File</label>
-                            <input class="mat-input" type="file" id="ImportFile" name="file" accept=".json,application/json" required data-msg-required="Please choose a file." />
-                            <span class="mat-error" aria-live="polite"></span>
+            <form method="post" asp-page-handler="Import" enctype="multipart/form-data" class="mat-card" novalidate>
+                <div class="mat-card__head"><icon name="upload" /><h2 class="mat-card__title">Restore a backup</h2></div>
+                <div class="mat-card__body mat-stack mat-stack--sm">
+                    <p>This replaces everything. The accounts stay.</p>
+                    <mat-field label="File" for-id="ImportFile" required="true">
+                        <div class="mat-upload mat-upload--compact" data-upload data-max-files="1" data-max-size="5MB">
+                            <input class="mat-upload__input" type="file" id="ImportFile" name="file" accept=".json,application/json" required data-msg-required="Please choose a file." />
                         </div>
-                    </div>
-                </div>
-                <div class="mat-btn-row">
-                    <button type="submit" class="mat-btn mat-btn--danger" data-confirm="Replace all sources, domain groups, rules and settings with the file?" data-confirm-ok="Import"><icon name="upload" /><span>Import</span></button>
+                    </mat-field>
+                    <div><button type="submit" class="mat-btn mat-btn--danger" data-confirm="Replace the whole configuration with this file?" data-confirm-ok="Restore"><icon name="upload" /><span>Restore</span></button></div>
                 </div>
             </form>
         </div>
@@ -309,24 +313,23 @@
 
     <div class="mat-tabpanel" role="tabpanel" id="panel-api" aria-labelledby="tab-api" hidden="@(Model.Tab != "api")">
         <div class="mat-stack">
-            <p class="mat-muted">Endpoints without sign-in for monitors, routers and other Matddns instances. None of them shows a password or key.</p>
-
             <div class="mat-table-wrap">
-                <table class="mat-table">
-                    <caption class="mat-sr-only">Endpoints without sign-in</caption>
-                    <thead><tr><th scope="col">Endpoint</th><th scope="col">Purpose</th></tr></thead>
+                <table class="mat-table md-endpoints">
+                    <caption class="mat-sr-only">Endpoints for monitors, routers and other Matddns instances</caption>
+                    <thead><tr><th scope="col">Endpoint</th><th scope="col">Purpose</th><th scope="col">Access</th></tr></thead>
                     <tbody>
-                        <tr><td data-label="Endpoint" class="mat-mono mat-nowrap">GET /healthz</td><td data-label="Purpose">Liveness: <code>ok</code> while the app runs.</td></tr>
-                        <tr><td data-label="Endpoint" class="mat-mono mat-nowrap">GET /api/health</td><td data-label="Purpose"><code>ok</code>, <code>degraded</code> or <code>down</code> with counts. HTTP 200 unless down; <code>?strict=1</code> answers 503 unless ok.</td></tr>
-                        <tr><td data-label="Endpoint" class="mat-mono mat-nowrap">GET /api/state</td><td data-label="Purpose">Every source IP, every rule and the recent IP changes.</td></tr>
-                        <tr><td data-label="Endpoint" class="mat-mono mat-nowrap">GET /api/update</td><td data-label="Purpose">A device pushes its IP into a DynDNS Server source (JSON answer).</td></tr>
-                        <tr><td data-label="Endpoint" class="mat-mono mat-nowrap">GET /nic/update</td><td data-label="Purpose">The same in the dyndns2 format for routers (<code>good</code>, <code>nochg</code>).</td></tr>
-                        <tr><td data-label="Endpoint" class="mat-mono mat-nowrap">GET /api/source</td><td data-label="Purpose">The source IPs for a Matddns peer source on another instance.</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">GET /healthz</td><td data-label="Purpose">Liveness: <code>ok</code> while the app runs.</td><td data-label="Access">open</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">GET /api/health</td><td data-label="Purpose"><code>ok</code>, <code>degraded</code> or <code>down</code> with counts. HTTP 200 unless down; <code>?strict=1</code> answers 503 unless ok.</td><td data-label="Access">open</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">GET /api/state</td><td data-label="Purpose">Every source IP, every rule and the recent IP changes.</td><td data-label="Access">open</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">GET /api/update</td><td data-label="Purpose">A device reports its IP to a DynDNS Server source (JSON answer).</td><td data-label="Access">token of the source</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">GET /nic/update</td><td data-label="Purpose">The same in the dyndns2 format for routers (<code>good</code>, <code>nochg</code>).</td><td data-label="Access">token of the source</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">GET /api/source</td><td data-label="Purpose">The source IPs for a second Matddns.</td><td data-label="Access">token of the source</td></tr>
+                        <tr><td data-label="Endpoint" class="mat-mono mat-text-break">/api/v1</td><td data-label="Purpose">Management API: sources, domains and rules.</td><td data-label="Access">header <code>X-Api-Key</code></td></tr>
                     </tbody>
                 </table>
             </div>
 
-            <p class="mat-muted">The token of a DynDNS Server source opens the last three. The management API <code>/api/v1</code> (for Mattiverse) needs the header <code>X-Api-Key</code> with <code>MATDDNS_API_KEY</code> and is off without it.</p>
+            <p><a class="md-textlink" href="@(Ui.App.Docs)#monitoring-api" target="_blank" rel="noopener noreferrer">How to use them</a></p>
         </div>
     </div>
 </div>

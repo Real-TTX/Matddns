@@ -1,0 +1,11 @@
+@model FirstItem
+@*
+    An empty list that has nothing yet, or a form that lacks what it is made of (LIST-11): what is missing, one sentence and the one button that helps.
+    It stands instead of the list, without its toolbar.
+*@
+<div class="mat-empty mat-empty--framed">
+    <span class="mat-empty__icon">@Ui.Icon(Model.Icon)</span>
+    <div class="mat-empty__title">@Model.Title</div>
+    @if (Model.Text != null) { <p>@Model.Text</p> }
+    <a class="mat-btn mat-btn--primary" href="@Model.Href">@Ui.Icon("plus")<span>@Model.Button</span></a>
+</div>

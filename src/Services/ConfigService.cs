@@ -112,7 +112,7 @@ public class ConfigService
             if (_config.Users.Count == 0)
             {
                 var envPw = Environment.GetEnvironmentVariable("MATDDNS_ADMIN_PASSWORD");
-                var pw = string.IsNullOrEmpty(envPw) ? "admin" : envPw;
+                var pw = string.IsNullOrEmpty(envPw) ? AuthService.DefaultPassword : envPw;
                 _config.Users.Add(new UserAccount { Username = "admin", PasswordHash = _auth.Hash(pw) });
                 changed = true;
             }

@@ -16,7 +16,7 @@ to the first reachable source. One container, no cloud, no third-party services.
 
 </div>
 
-![The dashboard: key figures, a failing record named at the top, the records with their value and source, the public addresses and the recent IP changes](docs/images/dashboard.png)
+![The dashboard: what needs attention at the top, the key figures, the records with their value and source, the public addresses and the recent IP changes](docs/images/dashboard.png)
 
 ---
 
@@ -73,8 +73,8 @@ its IP into Matddns just like it would to any DynDNS provider.
 
 ![The sources list with the current IPv4 and IPv6 of each source and its state](docs/images/sources.png)
 
-Each source keeps its current IPv4 and IPv6. UniFi WANs (and cloud gateways) appear
-automatically, one row per WAN including LTE failover.
+Each source keeps its current IPv4 and IPv6. UniFi WANs appear
+automatically, one row per WAN including LTE failover; from the UniFi cloud you pick the gateways.
 
 ### Rules – failover in an order you choose
 
@@ -92,9 +92,9 @@ Every change of a record is kept with the value before and the source it came fr
 
 ### Notifications – mail and webhooks
 
-![System, Notifications: when to tell, e-mail over SMTP and a webhook in ntfy format](docs/images/notifications.png)
+![Settings, Notifications: when to tell, e-mail over SMTP and a webhook in ntfy format](docs/images/notifications.png)
 
-*System → Notifications* sends a message when a record gets a new IP, fails or works again, and when a source fails or
+*Settings → Notifications* sends a message when a record gets a new IP, fails or works again, and when a source fails or
 works again, by e-mail and/or a webhook (JSON, ntfy, Gotify). With MatSMTP the server fields are fixed (see [Notifications](#notifications)).
 
 ### Log and live log
@@ -102,22 +102,22 @@ works again, by e-mail and/or a webhook (JSON, ntfy, Gotify). With MatSMTP the s
 ![The log, following new entries live: time, level, source and message](docs/images/log.png)
 
 With the live log on, new entries appear at the top as they are written (*Pause* stops it); the dashboard updates itself the same
-way. *System → Log* switches the log, the live log and the history of IP changes on and off.
+way. *Settings → Log* switches the log, the live log and the history of IP changes on and off.
 
 ### Region block
 
-![System, Region block: allow only Germany and Austria for the DynDNS updates, with the loaded DB-IP Lite country database](docs/images/region.png)
+![Settings, Region block: allow only Germany and Austria for the DynDNS updates, with the loaded DB-IP Lite country database](docs/images/region.png)
 
 Allow or block countries for the DynDNS receiver, the pages and the APIs (see [Region block](#region-block)).
 
-### Domains and the system settings
+### Domains and the settings
 
-| Domains | System |
+| Domains | Settings |
 |---|---|
-| ![The domain groups with their provider and records](docs/images/domains.png) | ![System, Log: the log, the live log and the history switched on, the level and the retention](docs/images/system.png) |
+| ![The domain groups with their provider and records](docs/images/domains.png) | ![Settings, Log: the log, the live log and the history switched on, the level and the retention](docs/images/system.png) |
 
-Domains group your records per provider zone; System holds the general, log, region block, notification, backup, connection and
-API tabs, Users and Log sit next to it under Administration.
+Domains group your records per provider and show the state of each one; Settings holds the general, log, region block, notification,
+backup, connection and API tabs, Users and Log sit next to it under Administration.
 
 ### On the phone
 
@@ -198,12 +198,12 @@ docker run -d --name matddns -p 4060:8080 -v "$PWD/data:/data" \
 
 Everything is configured in the UI – there are no files to hand-edit:
 
-1. **Sources** → add where an IP comes from (public IP, UniFi, FRITZ!Box, …). Network sources
-   fill in their current IP within a few seconds.
-2. **Domains** → add a provider account and the records to keep in sync (a full FQDN plus
-   type A, AAAA or CNAME; for zone-based providers a record/subdomain + zone).
-3. **Rules** → bind a record to an ordered list of sources and pick the triggers (on IP change
-   and/or every N seconds) and optional ping/TCP validation.
+1. **Sources** → add where an IP comes from (public IP, UniFi, FRITZ!Box, …). *Test connection* tries
+   what is in the form without saving it. Network sources fill in their current IP within a few seconds.
+2. **Domains** → pick a provider and enter its account, then add the records to keep in sync, each on its
+   own page (a full name plus type A, AAAA or CNAME; for zone-based providers a name + zone).
+3. **Rules** → one form: the record, its sources in their order, and the checks (on IP change and/or every
+   N seconds, optional ping/TCP validation).
 
 ### 3. From source
 
@@ -234,7 +234,7 @@ dotnet run --project src
 | `MATIDENTITY_CLIENT_ID` | `matddns` | The client of Matddns in MatIdentity (also the audience of the tokens `/api` accepts) |
 | `MATIDENTITY_CLIENT_SECRET` | – | Its secret |
 | `MATIDENTITY_INTERNAL_URL` | – | Where Matddns reaches MatIdentity from inside Docker (`http://matidentity:2300`); the browser keeps using `MATIDENTITY_AUTHORITY` |
-| `MATSMTP_HOST` | – | Address of [MatSMTP](#notifications) (inside Docker its container name). Set = all mail goes through MatSMTP and the SMTP server fields of *System → Notifications* are fixed |
+| `MATSMTP_HOST` | – | Address of [MatSMTP](#notifications) (inside Docker its container name). Set = all mail goes through MatSMTP and the SMTP server fields of *Settings → Notifications* are fixed |
 | `MATSMTP_PORT` | `2025` | Its SMTP port |
 | `MATSMTP_USERNAME` | – | The relay user of Matddns in MatSMTP (unset = no authentication) |
 | `MATSMTP_PASSWORD` | – | Its password |
@@ -263,8 +263,8 @@ as `config.json.corrupt-<timestamp>` instead of being overwritten. A poll or a p
 was last asked, when a rule last ran) is kept in memory and written with the next real change, after ten minutes at the latest,
 or at shutdown: a quiet install does not rewrite the file with every poll. A new address, error or result is written at once.
 
-**Backup:** *System → Backup* downloads sources, domain groups, rules and settings as one JSON file, with the provider
-credentials (keep it safe) and without the accounts. *Import* replaces all of them with such a file or an older `config.json`
+**Backup:** *Settings → Backup* downloads sources, domain groups, rules and settings as one JSON file, with the provider
+credentials (keep it safe) and without the accounts. *Restore* replaces all of them with such a file or an older `config.json`
 (migrated on the way); the accounts stay and every rule is evaluated again.
 
 ## How it works
@@ -304,7 +304,7 @@ Each entry is a single record: a full FQDN plus type A, AAAA or CNAME.
 ### Rules (the glue)
 
 A rule links one record to an ordered list of source entries (the failover order). The record
-type comes from the entry.
+type comes from the entry. The pages allow one rule per record.
 
 - Triggers are independent and can be combined: react on IP change (event-driven), and/or
   re-check every N seconds. A periodic re-check drives ping/TCP failover, because a source going
@@ -331,7 +331,7 @@ A failed update is retried with a growing wait: 30 s after the first failure, th
 
 ## Log, live log and history
 
-*System → Log* has three switches, also in the platform API (`logEnabled`, `liveLogEnabled`, `historyEnabled` of `/api/configure`):
+*Settings → Log* has three switches, also in the platform API (`logEnabled`, `liveLogEnabled`, `historyEnabled` of `/api/configure`):
 
 | Switch | On | Off |
 |---|---|---|
@@ -345,7 +345,7 @@ ten minutes (the browser opens a new one, so an ended session stops listening). 
 
 ## Region block
 
-*System → Region block* decides by the caller's country whether a request may reach Matddns:
+*Settings → Region block* decides by the caller's country whether a request may reach Matddns:
 
 - **Mode:** *Allow only these countries* or *Block these countries*, with ISO codes (`DE, AT`).
 - **Guard** any of: the **DynDNS updates and peers** (`/nic/update`, `/update`, `/api/update`, `/api/source`), the **pages and the
@@ -365,7 +365,7 @@ ten minutes (the browser opens a new one, so an ended session stops listening). 
 
 ## Notifications
 
-*System → Notifications* tells you when a record gets a new IP, when it cannot be updated (once, at the first failure; Matddns keeps
+*Settings → Notifications* tells you when a record gets a new IP, when it cannot be updated (once, at the first failure; Matddns keeps
 trying with its back-off) and when it works again, and when a source entry fails (a WAN is down, a router or a peer does not answer;
 once, at the first failure) and when it works again. Each kind can be switched off.
 
@@ -381,8 +381,8 @@ or written to the log; a failed delivery is logged as a warning and dropped.
 
 ## DynDNS server (incoming)
 
-A DynDNS-server source lets a device report its IP to a token-protected URL (shown on the
-source's page, with copy-ready FRITZ!Box and UniFi examples). Both URLs take separate
+A DynDNS-server source lets a device report its IP to a token-protected URL. *Set up your router* on
+the source's page has the values for a FRITZ!Box, a UniFi gateway and any other device, ready to copy. Both URLs take separate
 `ipv4`/`ipv6` parameters; send either or both, and the other family is left untouched. Tokens
 are compared in constant time, and the endpoints are rate-limited.
 
@@ -412,6 +412,16 @@ GET /nic/update?ipv4=<v4>&ipv6=<v6>
 
 This keeps the plain-text dyndns2 protocol routers expect: `good` / `nochg` / `badauth` /
 `nohost`. Use `/api/update` everywhere else.
+
+### The router does not reach Matddns
+
+- **The address:** the values on the source's page carry the address your browser used. Open Matddns by
+  one the router can reach (not `localhost`), then copy them.
+- **Matddns behind the same router:** a router often cannot reach its own public address from the inside
+  (NAT hairpin). Enter the local address of Matddns in the router, or let the name of Matddns resolve to
+  it in the local DNS.
+- **UniFi:** enter the server without `https://`; with it, UniFi never sends an update. UniFi sends IPv4 only.
+- **Region block:** when it guards the DynDNS updates, the country of the router must be allowed.
 
 ## Monitoring API
 
@@ -623,7 +633,7 @@ The key is `X-Api-Key: <MAT_API_KEY>` (without `MAT_API_KEY` the engine key `MAT
   from a source other than their first choice), DNS records and how many are in sync (enabled rules whose last write succeeded),
   the last update (the last successful write) and the last error (an error in the log within 24 hours).
 - **Settings:** time zone, the dashboard without sign-in, the log, live log and history switches, the minimum log level and how long
-  the log is kept (*System → General* and *Log*), and the notifications (when, e-mail, webhook; the SMTP password and the webhook URL as secrets, never sent back): the
+  the log is kept (*Settings → General* and *Log*), and the notifications (when, e-mail, webhook; the SMTP password and the webhook URL as secrets, never sent back): the
   same values in `config.json`. A change is written to the log with who made it. With MatSMTP the mail server fields are `fixed`
   (a change is `400`).
 - **Actions:** *Update now* (`runNow`: one pass over all sources and rules, like `POST /api/v1/run`; started in the background and answered right away, never two at once),
@@ -631,7 +641,7 @@ The key is `X-Api-Key: <MAT_API_KEY>` (without `MAT_API_KEY` the engine key `MAT
 - Matddns has no roles (every account may do everything), so the definition names none.
 - **Contract 2** (MatPlatform 2.6.0): Matddns *consumes* `identity.oidc` and `mail.smtp` (both optional, both through their variables
   only), and adds to the home screen of a shell a launcher (with *Update now* and *Log* in its menu), a tile widget with the public
-  addresses and a list widget of the recent IP changes (`GET /api/widgets/changes`, key or token). *System → Connections* shows what it
+  addresses and a list widget of the recent IP changes (`GET /api/widgets/changes`, key or token). *Settings → Connections* shows what it
   uses and offers (the Connections area of MatPlatform).
 
 ## Sign-in through MatIdentity

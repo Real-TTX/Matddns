@@ -39,6 +39,7 @@ builder.Services.AddSingleton<ConfigService>();
 builder.Services.AddSingleton<LiveFeed>();
 builder.Services.AddSingleton<LogService>();
 builder.Services.AddSingleton<HistoryService>();
+builder.Services.AddSingleton<SourceAttempts>();
 // The region block: the country database (DB-IP Lite, downloaded while the block is on) and the guard in front of everything.
 builder.Services.AddSingleton<GeoIpService>();
 builder.Services.AddSingleton<RegionGuard>();
@@ -126,6 +127,7 @@ builder.Services.AddAuthorization(opt =>
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.RazorPages.RazorPagesOptions>(opt =>
 {
     opt.Conventions.AllowAnonymousToPage("/Login");
+    opt.Conventions.AllowAnonymousToPage("/StatusCode"); // says nothing but the status
     // throttle the login page per client IP so credentials can't be brute-forced
     opt.Conventions.AddPageApplicationModelConvention("/Login",
         m => m.EndpointMetadata.Add(new EnableRateLimitingAttribute("login")));
@@ -186,6 +188,16 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
+// A person who opens an address that does not exist gets a page (StatusCode.cshtml); everything a machine calls keeps its empty answer.
+app.UseStatusCodePagesWithReExecute("/StatusCode/{0}");
+app.Use((ctx, next) =>
+{
+    var person = HttpMethods.IsGet(ctx.Request.Method) && ctx.Request.Headers.Accept.ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase)
+        && !new[] { "/api", "/healthz", "/live", "/nic", "/update" }.Any(p => ctx.Request.Path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase));
+    if (!person && ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IStatusCodePagesFeature>() is { } pages) pages.Enabled = false;
+    return next();
+});
+
 app.UseStaticFiles(new StaticFileOptions
 {
     OnPrepareResponse = ctx =>
@@ -212,7 +224,7 @@ app.MapGet("/healthz", () => "ok").AllowAnonymous();
 
 // The live feed of the signed-in pages (server-sent events): "state" when something changed (the dashboard reads itself again) and, with ?log=1,
 // every new log entry (the Log page). Off (System -> Log: Live log) it answers 204, which tells the browser not to try again.
-app.MapGet("/live", async (HttpContext ctx, LiveFeed feed, IHostApplicationLifetime lifetime) =>
+app.MapGet("/live", async (HttpContext ctx, LiveFeed feed, ConfigService config, TimeZoneService times, IHostApplicationLifetime lifetime) =>
 {
     using var subscription = feed.Subscribe(log: ctx.Request.Query["log"] == "1");
     if (subscription == null)
@@ -243,9 +255,17 @@ app.MapGet("/live", async (HttpContext ctx, LiveFeed feed, IHostApplicationLifet
                 if (!await subscription.Reader.WaitToReadAsync(heartbeat.Token)) break; // the live feed was switched off
                 while (subscription.Reader.TryRead(out var e))
                 {
-                    var data = e.Entry is { } entry
-                        ? System.Text.Json.JsonSerializer.Serialize(new { time = entry.Timestamp, level = entry.Level.ToString(), source = entry.Source, message = entry.Message }, json)
-                        : "{}";
+                    var data = "{}";
+                    if (e.Entry is { } entry)
+                    {
+                        // the entry, and what the Log page shows of it (the server knows the time zone and the page of the sender)
+                        var line = Matddns.Support.LogLine.Of(entry, config.Current);
+                        data = System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            time = entry.Timestamp, level = entry.Level.ToString(), source = entry.Source, message = entry.Message,
+                            shown = times.Format(entry.Timestamp), sender = line.Sender, href = line.Href, text = line.Message
+                        }, json);
+                    }
                     await ctx.Response.WriteAsync($"event: {e.Kind}\ndata: {data}\n\n", ct);
                 }
                 await ctx.Response.Body.FlushAsync(ct);

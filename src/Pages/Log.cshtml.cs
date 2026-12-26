@@ -1,5 +1,6 @@
 using Matddns.Controls;
 using Matddns.Services;
+using Matddns.Support;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace Matddns.Pages;
@@ -20,7 +21,7 @@ public class LogModel : PageModel
 
     public ListView<LogEntry> List { get; private set; } = default!;
 
-    /// <summary>System → Log: whether entries are written at all.</summary>
+    /// <summary>Settings → Log: whether entries are written at all.</summary>
     public bool LogEnabled { get; private set; }
 
     /// <summary>The table shows the newest entries without a search or a filter: the live feed puts new entries on top of it.</summary>
@@ -68,6 +69,9 @@ public class LogModel : PageModel
         FollowsLive = LogEnabled && level is null && q is null && descending && ListQuery.Page(Request) <= 1;
         if (LogEnabled && _config.Read(c => c.Settings.LiveLogEnabled)) ViewData["Live"] = "log";
     }
+
+    /// <summary>An entry as the table shows it.</summary>
+    public LogLine Line(LogEntry entry) => LogLine.Of(entry, _config.Current);
 
     public static string LevelPill(Services.LogLevel level) => level switch
     {

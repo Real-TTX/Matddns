@@ -22,6 +22,15 @@ public class AuthService
     /// the same PBKDF2 work either way (defeats a username-enumeration timing oracle).</summary>
     public static readonly string DummyHash = Format(CurrentIterations, new byte[16], new byte[32]);
 
+    /// <summary>The password of the first account when MATDDNS_ADMIN_PASSWORD does not set another one.</summary>
+    public const string DefaultPassword = "admin";
+
+    // hash -> whether it is the one of the default password: checking costs the full PBKDF2 work, so it is done once per hash
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _defaults = new();
+
+    /// <summary>Whether an account still has the default password (an account without a local password has none).</summary>
+    public bool HasDefaultPassword(UserAccount user) => _defaults.GetOrAdd(user.PasswordHash, hash => Verify(DefaultPassword, hash));
+
     public string Hash(string password)
     {
         var salt = RandomNumberGenerator.GetBytes(16);

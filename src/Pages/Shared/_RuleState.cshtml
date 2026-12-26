@@ -1,0 +1,59 @@
+@model RuleView
+@*
+    How a rule is doing, above its form and on the page of its record: the state, the address and its source, or why it fails and where that is fixed.
+    The page of the rule itself (ViewData["RunNow"]) offers "Run now" (the RunNow handler of the page), every other page the way to the rule.
+*@
+@{
+    var runNow = ViewData["RunNow"] is true;
+    var actions = !runNow || (Model.Rule.Enabled && !Model.Rule.Dynamic) || Model.FixGroup != null;
+}
+@if (Model.State == "err")
+{
+    var answer = Labels.ProviderAnswer(Model.Rule);
+    <div class="mat-alert mat-alert--danger" role="alert">
+        <icon name="x-circle" />
+        <div class="mat-alert__body">
+            <span class="mat-alert__title">@Model.Reason</span>
+            @if (answer.Length > 0 && answer != Model.Reason) { <div class="mat-small mat-mono mat-text-break">@answer</div> }
+            @if (Model.LastCheck != null)
+            {
+                <div class="mat-small">
+                    Last check @Tz.Relative(Model.LastCheck)@if (Model.NextTry != null) { <span> · failed @(Model.Rule.FailCount == 1 ? "once" : $"{Model.Rule.FailCount} times"), next try @Tz.Clock(Model.NextTry)</span> }
+                </div>
+            }
+            @if (actions)
+            {
+                <div class="mat-alert__actions">
+                    @if (Model.FixGroup is { } fix) { <a class="mat-btn mat-btn--secondary mat-btn--sm" href="/Domains/Edit?id=@fix.Id">Open @fix.Name</a> }
+                    @if (!runNow) { <a class="mat-btn mat-btn--secondary mat-btn--sm" href="@Model.Href">Open the rule</a> }
+                    else if (Model.Rule.Enabled && !Model.Rule.Dynamic)
+                    {
+                        <form method="post" asp-page-handler="RunNow">
+                            <input type="hidden" name="Id" value="@Model.Rule.Id" />
+                            <button type="submit" class="mat-btn mat-btn--secondary mat-btn--sm"><icon name="play" /><span>Run now</span></button>
+                        </form>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}
+else
+{
+    <div class="md-state">
+        <span class="@Ui.Pill(Model.State)">@Model.StateText</span>
+        @if (Model.Address != null)
+        {
+            <span><span class="mat-mono mat-text-break">@Model.Address</span>@if (Model.Source != null && Model.State != "pending") { <text> from @Model.Source</text> }</span>
+        }
+        <span class="mat-muted">@if (Model.LastCheck == null) { <text>Not checked yet</text> } else { <text>Last check @Tz.Relative(Model.LastCheck)</text> }</span>
+        @if (!runNow) { <a class="mat-btn mat-btn--secondary mat-btn--sm" href="@Model.Href">Open the rule</a> }
+        else if (Model.Rule.Enabled && !Model.Rule.Dynamic)
+        {
+            <form method="post" asp-page-handler="RunNow">
+                <input type="hidden" name="Id" value="@Model.Rule.Id" />
+                <button type="submit" class="mat-btn mat-btn--secondary mat-btn--sm"><icon name="play" /><span>Run now</span></button>
+            </form>
+        }
+    </div>
+}

@@ -12,6 +12,31 @@
     return '<svg class="mat-icon" aria-hidden="true" focusable="false"><use href="#mat-i-' + name + '"></use></svg>';
   }
 
+  // ------------------------------------------------------------------ times: without a configured time zone (data-times="browser") the page shows them in the browser's own
+  // The server writes them in UTC. "4 min ago" is right everywhere; a date, a time of the day and the full time in the title are written anew.
+
+  var browserTimes = document.documentElement.getAttribute('data-times') === 'browser';
+
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+
+  function showTime(el) {
+    var t = new Date(el.getAttribute('datetime'));
+    if (isNaN(t)) { return; }
+    var date = t.getFullYear() + '-' + two(t.getMonth() + 1) + '-' + two(t.getDate());
+    var clock = two(t.getHours()) + ':' + two(t.getMinutes());
+    var full = date + ' ' + clock + ':' + two(t.getSeconds());
+    var offset = -t.getTimezoneOffset();
+    var minutes = Math.abs(offset);
+    var text = el.textContent;
+    el.title = full + ' UTC' + (offset ? (offset < 0 ? '-' : '+') + two(Math.floor(minutes / 60)) + ':' + two(minutes % 60) : '');
+    if (/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(text)) { el.textContent = date + ' ' + clock; }
+    else if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(text)) { el.textContent = full; }
+    else if (/^\d\d:\d\d$/.test(text)) { el.textContent = clock; }
+  }
+
+  function showTimes(root) { if (browserTimes) { $$('time[datetime]', root).forEach(showTime); } }
+  showTimes();
+
   // ------------------------------------------------------------------ DynDNS provider presets: <select data-url-preset="#field"> with data-url on its options
 
   document.addEventListener('change', function (e) {
@@ -19,56 +44,121 @@
     if (!select) { return; }
     var target = $(select.getAttribute('data-url-preset'));
     var url = select.options[select.selectedIndex].getAttribute('data-url');
-    if (target && url) { target.value = url; }
+    if (target && url !== null) { target.value = url; target.dispatchEvent(new Event('input', { bubbles: true })); }
   });
 
-  // ------------------------------------------------------------------ the order of the sources on the form of a new rule
+  // ------------------------------------------------------------------ the sources of a rule in their order (data-failover)
+  // The rows are the form: each has a hidden input, so moving a row changes what is posted. Nothing is saved before Save. The type of the chosen record
+  // (data-type on its option) decides which address of a source counts and whether a row asks for the target of a CNAME.
 
-  $$('[data-failover-picker]').forEach(function (picker) {
-    var select = $('[data-failover-select]', picker);
-    var add = $('[data-failover-add]', picker);
-    var list = $('[data-failover-list]', picker);
-    var items = [];
+  $$('[data-failover]').forEach(function (box) {
+    var list = $('[data-failover-list]', box);
+    var add = $('[data-failover-add]', box);
+    var record = $(box.getAttribute('data-failover-record'));
+    var status = $('[data-failover-status]', box);
+    var added = 0;
 
-    function button(name, label, tone, onClick, disabled) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'mat-btn mat-btn--' + tone + ' mat-btn--icon mat-btn--sm';
-      b.setAttribute('aria-label', label);
-      b.setAttribute('data-tip', label);
-      b.innerHTML = icon(name);
-      b.disabled = !!disabled;
-      b.addEventListener('click', onClick);
-      return b;
+    function rows() { return $$('[data-failover-row]', list); }
+    function nameOf(row) { return row.getAttribute('data-name'); }
+
+    function addressOf(row, type) {
+      var v4 = row.getAttribute('data-ipv4'), v6 = row.getAttribute('data-ipv6');
+      return (type === 'A' ? v4 : type === 'AAAA' ? v6 : v4 || v6) || 'No address';
     }
 
-    function swap(i, j) { var t = items[i]; items[i] = items[j]; items[j] = t; render(); }
-
-    function render() {
-      list.innerHTML = '';
-      items.forEach(function (item, i) {
-        var row = document.createElement('div');
-        row.className = 'md-failover__row';
-        var index = document.createElement('span'); index.className = 'md-failover__index mat-mono'; index.textContent = '#' + (i + 1);
-        var name = document.createElement('div'); name.className = 'md-failover__name'; name.textContent = item.label;
-        var actions = document.createElement('div'); actions.className = 'md-failover__actions';
-        actions.appendChild(button('arrow-up', 'Move ' + item.label + ' up', 'ghost', function () { swap(i, i - 1); }, i === 0));
-        actions.appendChild(button('arrow-down', 'Move ' + item.label + ' down', 'ghost', function () { swap(i, i + 1); }, i === items.length - 1));
-        actions.appendChild(button('x', 'Remove ' + item.label, 'danger', function () { items.splice(i, 1); render(); }));
-        var hidden = document.createElement('input'); hidden.type = 'hidden'; hidden.name = 'SourceEntryIdsInOrder'; hidden.value = item.id;
-        [index, name, actions, hidden].forEach(function (el) { row.appendChild(el); });
-        list.appendChild(row);
+    function show() {
+      var option = record.options[record.selectedIndex];
+      var type = (option && option.getAttribute('data-type')) || 'A';
+      var all = rows();
+      all.forEach(function (row, i) {
+        $('[data-failover-index]', row).textContent = i + 1;
+        $('[data-failover-ip]', row).textContent = addressOf(row, type);
+        $('[data-failover-target]', row).hidden = type !== 'CNAME';
+        $('[name="CnameTargets"]', row).required = type === 'CNAME';
+        $('[data-failover-move="-1"]', row).disabled = i === 0;
+        $('[data-failover-move="1"]', row).disabled = i === all.length - 1;
       });
+      list.hidden = all.length === 0;
+      add.required = all.length === 0;
+      // a source stands in the list once; when none is left there is nothing to add
+      var used = all.map(function (row) { return $('[name="SourceEntryIdsInOrder"]', row).value; });
+      var left = 0;
+      $$('option[value]:not([value=""])', add).forEach(function (o) {
+        o.hidden = o.disabled = used.indexOf(o.value) !== -1;
+        if (!o.disabled) { left++; }
+      });
+      add.closest('.mat-field').hidden = left === 0 && all.length > 0;
     }
 
-    add.addEventListener('click', function () {
-      var value = select.value;
-      if (!value || items.some(function (x) { return x.id === value; })) { return; }
-      var option = select.options[select.selectedIndex];
-      items.push({ id: value, label: option.getAttribute('data-label') || option.text });
-      select.value = '';
-      render();
+    function say(row, text) { status.textContent = nameOf(row) + ' ' + text; }
+
+    add.addEventListener('change', function () {
+      var option = add.options[add.selectedIndex];
+      if (!option.value) { return; }
+      var row = $('[data-failover-row]', $('[data-failover-template]', box).content).cloneNode(true);
+      var name = option.getAttribute('data-name');
+      ['data-name', 'data-ipv4', 'data-ipv6'].forEach(function (a) { row.setAttribute(a, option.getAttribute(a) || ''); });
+      $('[name="SourceEntryIdsInOrder"]', row).value = option.value;
+      $('[data-failover-name]', row).textContent = name;
+      var target = $('[name="CnameTargets"]', row);
+      target.id = 'target-new-' + (++added);
+      $('[data-failover-target] > label', row).setAttribute('for', target.id);
+      $('[data-failover-target] > label', row).textContent = 'Target for ' + name;
+      $('[data-failover-move="-1"]', row).setAttribute('aria-label', 'Move ' + name + ' up');
+      $('[data-failover-move="1"]', row).setAttribute('aria-label', 'Move ' + name + ' down');
+      $('[data-failover-remove]', row).setAttribute('aria-label', 'Remove ' + name);
+      list.appendChild(row);
+      add.value = '';
+      show();
+      say(row, 'added.');
+      if (target.required) { target.focus(); }
     });
+
+    list.addEventListener('click', function (e) {
+      var button = e.target.closest('button');
+      var row = button && button.closest('[data-failover-row]');
+      if (!row) { return; }
+      if (button.hasAttribute('data-failover-remove')) {
+        var next = row.nextElementSibling || row.previousElementSibling;
+        say(row, 'removed.');
+        row.remove();
+        show();
+        (next ? $('[data-failover-remove]', next) : add).focus(); // the focus stays in the list (A11Y-09)
+        return;
+      }
+      var up = button.getAttribute('data-failover-move') === '-1';
+      if (up) { list.insertBefore(row, row.previousElementSibling); } else { list.insertBefore(row.nextElementSibling, row); }
+      show();
+      say(row, 'is now number ' + (rows().indexOf(row) + 1) + '.');
+      (button.disabled ? $('[data-failover-move="' + (up ? '1' : '-1') + '"]', row) : button).focus();
+    });
+
+    record.addEventListener('change', show);
+    show();
+  });
+
+  // ------------------------------------------------------------------ a page that comes back after a form was sent
+  // The first refused field gets the focus (FORM-24), like the script of the toolkit does for its own errors; the result of a test (data-attention) stands
+  // above the buttons of a long form and is brought into view.
+
+  var refused = $('form [aria-invalid="true"]');
+  if (refused) { refused.focus(); }
+  $$('[data-attention]').forEach(function (el) { el.scrollIntoView({ block: 'center' }); });
+
+  // ------------------------------------------------------------------ tabs that belong to the address: data-tabs-query="tab" on the tab group
+  // The current tab is in view (the strip scrolls on a phone) and in the address, so a reload or a shared link opens it again.
+
+  $$('[data-tabs-query]').forEach(function (group) {
+    var strip = $('[role="tablist"]', group);
+    function follow() {
+      var tab = $('[role="tab"][aria-selected="true"]', strip);
+      tab.scrollIntoView({ block: 'nearest', inline: 'center' });
+      return tab;
+    }
+    new MutationObserver(function () {
+      history.replaceState(history.state, '', '?' + group.getAttribute('data-tabs-query') + '=' + follow().id.replace('tab-', ''));
+    }).observe(strip, { subtree: true, attributeFilter: ['aria-selected'] });
+    follow();
   });
 
   // ------------------------------------------------------------------ loading state: a submitted button shows a spinner and ignores a second press
@@ -172,7 +262,7 @@
   connection.timer = setInterval(function () { if (!document.hidden) { checkConnection(); } }, 30000);
   if (offlineCopy || !navigator.onLine) { setOffline(true); }
 
-  // ------------------------------------------------------------------ the live feed: /live (server-sent events), while System -> Log: Live log is on
+  // ------------------------------------------------------------------ the live feed: /live (server-sent events), while Settings -> Log: Live log is on
   // data-live="state" (the dashboard) reads the page again when something changed, without a reload; data-live="log" (the Log page) puts every new entry
   // on top of the table. A page whose feed is not connected falls back to data-autorefresh.
 
@@ -180,11 +270,14 @@
   var live = { connected: false, source: null, paused: false, waiting: 0, dirty: false, timer: null };
 
   function showLiveState() {
-    $$('[data-live-state]').forEach(function (el) { el.hidden = !live.connected; });
+    $$('[data-live-state]').forEach(function (el) {
+      el.hidden = !live.connected && !live.paused;
+      el.className = live.paused ? 'mat-pill' : 'mat-pill mat-pill--ok md-live';
+      el.textContent = live.paused ? 'Paused' : 'Live';
+    });
     $$('[data-live-toggle]').forEach(function (b) {
       b.hidden = !live.connected && !live.paused;
-      b.setAttribute('aria-pressed', live.paused ? 'true' : 'false');
-      var label = live.paused ? 'Follow live' : 'Pause';
+      var label = live.paused ? 'Resume' : 'Pause';
       b.setAttribute('aria-label', label);
       b.setAttribute('data-tip', label);
       b.innerHTML = icon(live.paused ? 'play' : 'pause');
@@ -225,6 +318,7 @@
         var nav = $('.mat-nav__list');
         if (!fresh || !main) { return; }
         main.innerHTML = fresh.innerHTML;
+        showTimes(main);
         if (freshNav && nav) { nav.innerHTML = freshNav.innerHTML; }
         showLiveState();
         if (window.MatUi && window.MatUi.refresh) { window.MatUi.refresh(main); }
@@ -236,12 +330,19 @@
 
   var LEVEL_PILLS = { Error: 'mat-pill mat-pill--error', Warn: 'mat-pill mat-pill--warn', Update: 'mat-pill mat-pill--accent', Info: 'mat-pill mat-pill--info' };
 
-  function cell(label, text, cls) {
+  function cell(label, content, cls) {
     var td = document.createElement('td');
     td.setAttribute('data-label', label);
     if (cls) { td.className = cls; }
-    td.textContent = text;
+    td.append(content);
     return td;
+  }
+
+  function element(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) { el.className = cls; }
+    el.textContent = text;
+    return el;
   }
 
   // A new entry of the log: on top of the table while it shows the newest entries unfiltered; otherwise counted, and shown with the next reload.
@@ -254,16 +355,17 @@
     }
     var row = document.createElement('tr');
     row.className = 'md-row-new';
-    row.appendChild(cell('Time', String(entry.time || '').replace('T', ' ').slice(0, 19), 'mat-mono mat-nowrap'));
-    var level = document.createElement('td');
-    level.setAttribute('data-label', 'Level');
-    var pill = document.createElement('span');
-    pill.className = LEVEL_PILLS[entry.level] || 'mat-pill mat-pill--plain';
-    pill.textContent = entry.level;
-    level.appendChild(pill);
-    row.appendChild(level);
-    row.appendChild(cell('Source', entry.source, 'mat-hide-sm mat-mono'));
-    row.appendChild(cell('Message', entry.message));
+    var time = element('time', '', entry.shown);
+    time.setAttribute('datetime', entry.time);
+    if (browserTimes) { showTime(time); }
+    var sender = entry.sender;
+    if (entry.href) { sender = element('a', '', entry.sender); sender.setAttribute('href', entry.href); }
+    row.appendChild(cell('Time', time, 'mat-mono mat-nowrap'));
+    row.appendChild(cell('Level', element('span', LEVEL_PILLS[entry.level] || 'mat-pill mat-pill--plain', entry.level)));
+    var from = cell('Sender', sender, 'md-log-sender');
+    from.title = entry.sender;
+    row.appendChild(from);
+    row.appendChild(cell('Message', element('span', 'md-log-message', entry.text), 'mat-table__primary'));
     var body = table.tBodies[0];
     body.insertBefore(row, body.firstChild);
     var max = parseInt(table.getAttribute('data-live-table'), 10) || 50;
@@ -314,7 +416,7 @@
     $$('[data-install]').forEach(function (el) { el.hidden = true; });
   });
   document.addEventListener('click', function (e) {
-    if (!e.target.closest('[data-install-btn]') || !installPrompt) { return; }
+    if (!e.target.closest('[data-install]') || !installPrompt) { return; }
     installPrompt.prompt();
     installPrompt.userChoice.then(function () { installPrompt = null; $$('[data-install]').forEach(function (el) { el.hidden = true; }); });
   });

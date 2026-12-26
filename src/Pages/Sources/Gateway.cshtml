@@ -1,0 +1,57 @@
+@page
+@model Matddns.Pages.Sources.GatewayModel
+@{
+    var g = Model.Group;
+    var e = Model.Entry;
+    var title = e?.Label ?? "New gateway";
+    ViewData["Title"] = title;
+    ViewData["ManagedBy"] = g.ManagedBy;
+    ViewData["Crumbs"] = Crumbs.Of(("Sources", "/Sources"), (g.Name, $"/Sources/Edit?id={g.Id}"), (title, null));
+    ViewData["ActiveHref"] = "/Sources";
+}
+
+@if (Model.IsNew && Model.Available.Count == 0)
+{
+    <div class="mat-empty mat-empty--framed">
+        <span class="mat-empty__icon"><icon name="network" /></span>
+        <div class="mat-empty__title">@(Model.ListError != null ? "The gateways could not be read" : "No other gateway")</div>
+        <p>@(Model.ListError ?? (g.Entries.Count > 0 ? "Every gateway this key sees is already added." : "This key sees no gateway."))</p>
+        <a class="mat-btn mat-btn--secondary" href="/Sources/Edit?id=@g.Id"><icon name="back" /><span>Back</span></a>
+    </div>
+    return;
+}
+
+<form method="post" asp-page-handler="Save" asp-route-source="@g.Id" asp-route-entry="@e?.Id" class="mat-form" novalidate>
+    <partial name="_ValidationSummary" />
+
+    <div class="mat-card">
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                @if (e == null)
+                {
+                    <mat-field label="Gateway" for-id="HostId" required="true">
+                        <select id="HostId" name="HostId" class="mat-select" required data-msg-required="Please select a gateway.">
+                            @foreach (var h in Model.Available)
+                            {
+                                <option value="@h.Id" selected="@(h.Id == Model.ChosenHost)">@h.Name (@(h.Ipv4 ?? h.Ipv6 ?? "no address"))</option>
+                            }
+                        </select>
+                    </mat-field>
+                }
+                <mat-field label="Name" for-id="Label" required="@(e != null)" hint="@(e == null ? "Empty: the name of the gateway" : null)">
+                    <input type="text" id="Label" name="Label" value="@Model.TypedName" class="mat-input" required="@(e != null)" autocomplete="off" data-msg-required="Please enter a name." />
+                </mat-field>
+            </div>
+        </div>
+    </div>
+
+    <div class="mat-btn-row">
+        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
+        <a class="mat-btn mat-btn--secondary" href="/Sources/Edit?id=@g.Id"><icon name="back" /><span>Back</span></a>
+        @if (e != null)
+        {
+            <span class="mat-btn-row__spacer"></span>
+            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" asp-route-source="@g.Id" asp-route-entry="@e.Id" formnovalidate data-confirm="Delete the gateway @e.Label? Rules that use it lose it." data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
+        }
+    </div>
+</form>

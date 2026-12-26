@@ -165,7 +165,11 @@ public class StatusService
             records.Count,
             records.Count(r => r.LastResult != null && r.LastResult.StartsWith("ok", StringComparison.OrdinalIgnoreCase)),
             cfg.Rules.Max(r => r.LastChange),
-            _log.LastError);
+            _log.LastError)
+        {
+            ActiveSourceName = active.Entry == null ? null : Matddns.Support.Labels.SourceName(active.Group, active.Entry),
+            LastCheck = active.Entry?.LastChecked,
+        };
 
         static bool Has(string? s) => !string.IsNullOrEmpty(s);
     }
@@ -184,7 +188,14 @@ public class StatusService
 /// <param name="LastUpdate">When a record was last written successfully.</param>
 /// <param name="LastError">The newest entry of the level Error in the log, or null.</param>
 public sealed record OverviewStatus(
-    string? Ipv4, string? Ipv6, string? ActiveSource, int Failovers, int Records, int RecordsInSync, DateTime? LastUpdate, LogEntry? LastError);
+    string? Ipv4, string? Ipv6, string? ActiveSource, int Failovers, int Records, int RecordsInSync, DateTime? LastUpdate, LogEntry? LastError)
+{
+    /// <summary>The active source as the pages name it: without its entry when it has only one (the value of the tile stays <see cref="ActiveSource"/>).</summary>
+    public string? ActiveSourceName { get; init; }
+
+    /// <summary>When the active source was last asked.</summary>
+    public DateTime? LastCheck { get; init; }
+}
 
 public class StatusSnapshot
 {

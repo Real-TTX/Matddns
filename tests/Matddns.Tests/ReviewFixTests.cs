@@ -59,8 +59,10 @@ public class ReviewFormTests
         var name = $"bad-url-{kind}";
         var response = await AppFactory.PostForm(admin, "/Sources/Edit?handler=Create", "/Sources/Edit", ("Name", name), ("Kind", kind), ("IntervalSeconds", "60"), (field, url));
 
-        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        Assert.Equal("/Sources/Edit", response.Headers.Location!.ToString());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode); // the form again, with what was typed and the field marked
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains($"value=\"{name}\"", html);
+        Assert.Matches($"<input[^>]*id=\"{field}\"[^>]*aria-invalid=\"true\"", html);
         Assert.False(Config.Read(c => c.Sources.Any(s => s.Name == name)));
     }
 
@@ -79,11 +81,12 @@ public class ReviewFormTests
         var group = new DomainGroup { Name = "records-check", Kind = DomainKind.DynDns, DynDns = new DynDnsSettings { UpdateUrl = "https://example.org/u?h={hostname}" } };
         Config.Mutate(c => c.Domains.Add(group));
         var admin = await _app.AdminAsync();
-        var form = $"/Domains/Edit?id={group.Id}";
+        var form = $"/Domains/Record?group={group.Id}";
 
-        await AppFactory.PostForm(admin, "/Domains/Edit?handler=AddEntry", form, ("Id", group.Id), ("Type", "A"), ("Hostname", "not a host"));
-        await AppFactory.PostForm(admin, "/Domains/Edit?handler=AddEntry", form, ("Id", group.Id), ("Type", "A"), ("Hostname", "ok.example.com"));
-        await AppFactory.PostForm(admin, "/Domains/Edit?handler=AddEntry", form, ("Id", group.Id), ("Type", "A"), ("Hostname", "OK.example.com"));
+        foreach (var name in new[] { "not a host", "ok.example.com", "OK.example.com" })
+        {
+            await AppFactory.PostForm(admin, $"{form}&handler=Save", form, ("Type", "A"), ("Hostname", name));
+        }
 
         var entries = Config.Read(c => c.Domains.Single(d => d.Id == group.Id).Entries.Select(e => e.Hostname).ToList());
         Assert.Equal(["ok.example.com"], entries);

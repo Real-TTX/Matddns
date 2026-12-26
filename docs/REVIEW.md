@@ -1,3 +1,26 @@
+# Usability round (December 2026)
+
+Every page was looked at again at 1440, 820 and 390 px, light and dark, and used the way a person does who sets Matddns up or looks for
+what is wrong. The REST API, the stored data and the authorization did not change; old addresses still work.
+
+## Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| How is a rule edited? | **One form** for new and saved rules: record, sources in order, checks, one Save | Three cards with a Save each lost what was changed in the others, and moving a source saved at once |
+| How many rules per record? | The pages offer a record that has a rule only to that rule | Two rules for one record overwrite each other. The management API still accepts it, and such a rule can still be saved |
+| Where are records edited? | On **their own page** (`/Domains/Record`), gateways of UniFi Cloud too (`/Sources/Gateway`) | List plus own page like everything else. A changed record keeps its id, so its rule stays and writes the new name |
+| What does a failing rule say? | A **plain reason** with the way to the page that fixes it, the answer of the provider in small print below | "err: badauth" told nobody what to do. One text for the dashboard, the lists and the pages (`RuleView`, `Labels`) |
+| What happens to a refused form? | It comes back filled in, the field marked and focused; a password, token or key is never written back | A redirect threw everything away |
+| What does *Test connection* do? | It asks with what is in the form and saves nothing, also before the first Save | It tested the saved values, not the visible ones |
+| Which time zone? | That of the **browser**, unless one is set in the settings | The container runs in UTC |
+| Where is the set-up of a router? | On the page of the source, one part per make, only values with a copy button | It was a dialog full of text; the background is in the README ("The router does not reach Matddns") |
+
+## Not verified
+
+- A real UniFi Cloud account: adding, renaming and deleting a gateway ran against a stub only
+- A real FRITZ!Box or UniFi gateway with the copied values (they did not change)
+
 # Rework of Matddns (November 2026)
 
 Brought up to date, reviewed again, made lighter, and the UI reworked. Every page was run locally (seeded sources, groups and rules, a
@@ -41,7 +64,8 @@ container.
 ## UI
 
 Dashboard with key figures, failing records named at the top, records and sources as lists, the public addresses with copy buttons
-and the recent IP changes as a timeline; a fresh install shows the set-up steps. *Update now* in the header bar. With the live log the
+and the recent IP changes as a timeline; a fresh install shows only the set-up steps, and an instance with sources
+but no rule (it serves another Matddns) shows its sources below them. *Update now* in the header bar. With the live log the
 dashboard reads itself again on a change and the Log page follows new entries (pause button). System has tabs (General, Log, Region
 block, Notifications, Backup, Connections, API). Record cards on a phone. All screenshots in `docs/images` taken again.
 

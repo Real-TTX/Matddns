@@ -129,7 +129,7 @@ public class LoginModel : PageModel
         }
 
         _log.Log(Services.LogLevel.Warn, "auth", $"login failed: {Username}");
-        Error = "Invalid credentials";
+        Error = "Incorrect username or password.";
         Password = "";
         return Page();
     }

@@ -1,0 +1,18 @@
+@page "/StatusCode/{code:int?}"
+@model StatusCodeModel
+@{
+    Layout = "_Bare";
+    ViewData["Title"] = Model.Title;
+}
+
+<div class="mat-auth__card">
+    <div class="mat-auth__brand">
+        @Ui.Logo("lg")
+        <span class="mat-pill mat-pill--plain"><icon name="@Model.Icon" />@(Model.Code is { } code ? $"Error {code}" : "Error")</span>
+        <h1>@Model.Title</h1>
+        <p class="mat-muted">@Model.Message</p>
+    </div>
+    <div class="mat-btn-row mat-btn-row--plain">
+        <a href="/" class="mat-btn mat-btn--primary mat-btn--block"><icon name="home" /><span>Back to the dashboard</span></a>
+    </div>
+</div>

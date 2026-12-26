@@ -132,7 +132,7 @@ public class AppTests
         var response = await AppFactory.Login(client, "admin", "not-the-password");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("Invalid credentials", await response.Content.ReadAsStringAsync());
+        Assert.Contains("Incorrect username or password.", await response.Content.ReadAsStringAsync());
         Assert.False(await AppFactory.HasAccess(client));
     }
 

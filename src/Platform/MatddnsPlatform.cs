@@ -81,8 +81,8 @@ public sealed class MatddnsPlatform(
         {
             Max = 64,
             Placeholder = "Europe/Berlin",
-            Hint = T("Für die Zeiten in der Oberfläche (IANA, etwa Europe/Berlin); leer = UTC. Das Protokoll bleibt in UTC.",
-                "For the times in the UI (IANA, such as Europe/Berlin); empty = UTC. The log stays in UTC."),
+            Hint = T("Für die Zeiten in der Oberfläche (IANA, etwa Europe/Berlin); leer = Zeitzone des Browsers.",
+                "For the times in the UI (IANA, such as Europe/Berlin); empty = time zone of the browser."),
         });
         o.Field(new MatField("anonymousDashboard", T("Übersicht ohne Anmeldung", "Dashboard without sign-in"), "bool")
         {

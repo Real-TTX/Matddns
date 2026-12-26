@@ -39,15 +39,29 @@ public static partial class Ui
     /// <summary>Text with the characters of HTML escaped, for the few places that build markup in C#.</summary>
     public static string Encode(string? text) => WebUtility.HtmlEncode(text ?? string.Empty);
 
-    /// <summary>The classes of a status pill (TABLE-03): "ok", "err" and "warn" are coloured, "info" is blue, anything else is neutral.</summary>
+    /// <summary>The classes of a status pill (TABLE-03) for a state of <see cref="Labels.State(Matddns.Models.SourceGroup, Matddns.Services.SourceAttempt?)"/> or <see cref="RuleView.State"/>; anything else is neutral.</summary>
     public static string Pill(string state) => state switch
     {
         "ok" => "mat-pill mat-pill--ok",
         "err" => "mat-pill mat-pill--error",
-        "warn" => "mat-pill mat-pill--warn",
-        "info" => "mat-pill mat-pill--info",
+        "failover" => "mat-pill mat-pill--warn",
+        "pending" => "mat-pill mat-pill--info",
         _ => "mat-pill"
     };
+
+    /// <summary>The tile and the icon in front of a row (LIST-15) for a state of <see cref="Pill"/>.</summary>
+    public static IHtmlContent StateTile(string state)
+    {
+        var (tone, icon) = state switch
+        {
+            "ok" => (" mat-item__tile--ok", "check-circle"),
+            "err" => (" mat-item__tile--error", "x-circle"),
+            "failover" => (" mat-item__tile--warn", "alert"),
+            "pending" => (" mat-item__tile--info", "clock"),
+            _ => ("", "pause"),
+        };
+        return new HtmlContentBuilder().AppendHtml($"<span class=\"mat-item__tile{tone}\">").AppendHtml(Icon(icon)).AppendHtml("</span>");
+    }
 
     /// <summary>How the toolkit's registry knows Matddns (the accent itself comes from <c>data-app</c> in <c>matui.css</c>).</summary>
     public static class App
@@ -56,6 +70,9 @@ public static partial class Ui
         public const string Name = "Matddns";
         public const string Tagline = "DynDNS client with failover";
         public const string Glyph = "globe";
+
+        /// <summary>The README, for what does not fit into a page.</summary>
+        public const string Docs = "https://github.com/Real-TTX/Matddns";
 
         /// <summary>The accent as the toolkit registry has it; it colours the bar of the browser. A unit test compares it with <c>matui.css</c>.</summary>
         public const string Accent = "#204db6";

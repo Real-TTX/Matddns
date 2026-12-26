@@ -17,7 +17,7 @@
             <div class="mat-card__body">
                 <div class="mat-form__grid">
                     <mat-field label="Username" for-id="NewUsername" required="true">
-                        <input type="text" id="NewUsername" name="NewUsername" class="mat-input" autocomplete="off" autocapitalize="none" spellcheck="false" required data-msg-required="Please enter a username." />
+                        <input type="text" id="NewUsername" name="NewUsername" value="@Model.TypedName" class="mat-input" autocomplete="off" autocapitalize="none" spellcheck="false" required data-msg-required="Please enter a username." />
                     </mat-field>
                     <mat-field label="Password" for-id="NewPassword" required="true">
                         <input type="password" id="NewPassword" name="NewPassword" class="mat-input" autocomplete="new-password" required pattern=".{8,}" data-msg-required="Please enter a password." data-msg-pattern="Please use at least 8 characters." />
@@ -27,14 +27,14 @@
         </div>
 
         <div class="mat-btn-row">
-            <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Create user</span></button>
+            <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
             <a class="mat-btn mat-btn--secondary" href="/Users"><icon name="back" /><span>Back</span></a>
         </div>
     </form>
 }
 else
 {
-    <form method="post" asp-page-handler="Save" class="mat-form" novalidate>
+    <form method="post" asp-page-handler="Save" asp-route-name="@Model.Username" class="mat-form" novalidate>
         <input type="hidden" name="Name" value="@Model.Username" />
         <partial name="_ValidationSummary" />
 
@@ -57,7 +57,7 @@ else
             @if (!Model.IsCurrentUser)
             {
                 <span class="mat-btn-row__spacer"></span>
-                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" asp-route-Name="@Model.Username" data-confirm="Delete the user @Model.Username? They can no longer sign in." data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
+                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" asp-route-name="@Model.Username" formnovalidate data-confirm="Delete the user @Model.Username? They can no longer sign in." data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
             }
         </div>
     </form>

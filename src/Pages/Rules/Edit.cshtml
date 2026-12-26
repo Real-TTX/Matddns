@@ -1,272 +1,153 @@
 @page
 @model Matddns.Pages.Rules.EditModel
-@functions {
-    // uniform source-picker label: "Source · Entry — <current IP>" (interface id is never shown — it can be very long, e.g. UniFi Cloud host ids)
-    static string SrcOption(Matddns.Models.SourceGroup sg, Matddns.Models.SourceEntry se)
-    {
-        var ip = !string.IsNullOrEmpty(se.CurrentIp) ? se.CurrentIp
-               : (!string.IsNullOrEmpty(se.CurrentIpv6) ? se.CurrentIpv6 : null);
-        return $"{sg.Name} · {se.Label}" + (ip != null ? $" — {ip}" : "");
-    }
-}
 @{
-    var r = Model.RuleItem;
     var isNew = Model.IsNew;
-    var de = Model.TargetEntry;
-    var isCname = de?.Type == DnsRecordType.CNAME;
-    var title = isNew ? "New rule" : $"{de?.Type} {de?.Hostname ?? "(target missing)"}";
+    var f = Model.Form;
+    var isCname = Model.RecordType == DnsRecordType.CNAME;
+    var title = Model.View?.FullName ?? "New rule";
     ViewData["Title"] = title;
-    ViewData["ManagedBy"] = r?.ManagedBy;
+    ViewData["ManagedBy"] = Model.RuleItem?.ManagedBy;
     ViewData["Crumbs"] = Crumbs.Of(("Rules", "/Rules"), (title, null));
     ViewData["ActiveHref"] = "/Rules";
+    ViewData["RunNow"] = true;
+
+    // One line of the failover order. The script copies the one in the <template> for a source that is added, and keeps numbers, addresses and names right.
+    async Task Line(EditModel.SourceLine line, int number)
+    {
+        var s = line.Source;
+        var error = ViewData.ModelState.TryGetValue(line.Field, out var entry) && entry.Errors.Count > 0 ? entry.Errors[0].ErrorMessage : null;
+        <li class="md-failover__row" data-failover-row data-name="@s.Name" data-ipv4="@s.Ipv4" data-ipv6="@s.Ipv6">
+            <input type="hidden" name="SourceEntryIdsInOrder" value="@s.Id" />
+            <span class="md-failover__index" data-failover-index>@number</span>
+            <div class="md-failover__name">
+                <div data-failover-name>@s.Name</div>
+                <div class="mat-small mat-muted mat-mono" data-failover-ip>@(RecordAddress.For(Model.RecordType.ToString(), s.Ipv4, s.Ipv6) ?? "No address")</div>
+            </div>
+            <div class="mat-field md-failover__target @(error != null ? "is-invalid" : "")" data-failover-target hidden="@(!isCname)">
+                <label class="mat-sr-only" for="@line.Field">Target for @s.Name</label>
+                <div class="mat-input-group">
+                    <span class="mat-input-addon" aria-hidden="true">Target</span>
+                    <input type="text" id="@(line.Field.Length > 0 ? line.Field : null)" name="CnameTargets" value="@line.Target" class="mat-input mat-mono" required="@isCname" placeholder="target.example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the target, for example target.example.com." />
+                </div>
+                <span class="mat-error" aria-live="polite">@error</span>
+            </div>
+            <div class="md-failover__actions">
+                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-failover-move="-1" data-tip="Move up" aria-label="Move @s.Name up">@Ui.Icon("arrow-up")</button>
+                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-failover-move="1" data-tip="Move down" aria-label="Move @s.Name down">@Ui.Icon("arrow-down")</button>
+                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-failover-remove data-tip="Remove" aria-label="Remove @s.Name">@Ui.Icon("x")</button>
+            </div>
+        </li>
+    }
 }
 
-@if (isNew && !Model.HasAnyRecord)
+@if (Model.Missing is { } missing)
 {
-    <div class="mat-alert mat-alert--danger" role="alert">
-        <icon name="x-circle" />
-        <div class="mat-alert__body">No record yet. First create a record under <a href="/Domains">Domains</a>, for example <span class="mat-mono">home1.example.com (A)</span>.</div>
+    <partial name="_FirstItem" model="missing" />
+    return;
+}
+
+@if (Model.View is { } view) { <partial name="_RuleState" model="view" /> }
+
+<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" asp-route-id="@Model.RuleItem?.Id" class="mat-form" novalidate>
+    @if (!isNew) { <input type="hidden" name="Id" value="@Model.RuleItem!.Id" /> }
+    <partial name="_ValidationSummary" />
+
+    <div class="mat-card">
+        <div class="mat-card__body">
+            <mat-field label="Record" for-id="DomainEntryRef" required="true">
+                <select id="DomainEntryRef" name="DomainEntryRef" class="mat-select" required data-msg-required="Please select a record.">
+                    @if (Model.Records.All(o => o.Ref != f.DomainEntryRef)) { <option value="">Select a record</option> }
+                    @foreach (var o in Model.Records)
+                    {
+                        <option value="@o.Ref" selected="@(o.Ref == f.DomainEntryRef)" disabled="@(o.Taken && o.Ref != f.DomainEntryRef)" data-type="@o.Type">@o.Name@(o.Taken ? " · has a rule" : "")</option>
+                    }
+                </select>
+            </mat-field>
+        </div>
     </div>
-    <div class="mat-actions"><a class="mat-btn mat-btn--secondary" href="/Rules"><icon name="back" /><span>Back</span></a></div>
-}
-else
-{
-    @if (!isNew && !string.IsNullOrEmpty(r!.LastResult))
-    {
-        var state = r.LastResult.StartsWith("ok", StringComparison.OrdinalIgnoreCase) ? "ok"
-            : r.LastResult.StartsWith("err", StringComparison.OrdinalIgnoreCase) ? "err" : "warn";
-        var detail = r.LastResult.StartsWith("ok: ", StringComparison.OrdinalIgnoreCase) ? r.LastResult[4..]
-            : r.LastResult.StartsWith("err: ", StringComparison.OrdinalIgnoreCase) ? r.LastResult[5..]
-            : r.LastResult.StartsWith("error: ", StringComparison.OrdinalIgnoreCase) ? r.LastResult[7..] : null;
-        var stateText = state == "ok" ? "OK" : state == "err" ? "Error" : r.LastResult;
-        <p class="mat-muted">
-            <span class="@Ui.Pill(state)">@stateText</span> Last run @Tz.Format(r.LastRun) (@Tz.Label())@if (state == "err" && r.FailCount > 0 && r.LastRun is { } lastRun)
-            {
-                <span>, failed @r.FailCount× in a row, next try after @Tz.Format(lastRun + UpdaterService.RetryDelay(r.FailCount), "HH:mm:ss")</span>
-            }
-            @if (detail != null)
-            {
-                <br /><span class="mat-mono mat-text-break">@detail</span>
-            }
-        </p>
-    }
 
-    <form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" class="mat-form" novalidate>
-        @if (!isNew) { <input type="hidden" name="Id" value="@r!.Id" /> }
-        <partial name="_ValidationSummary" />
+    <div class="mat-card" data-failover data-failover-record="#DomainEntryRef">
+        <div class="mat-card__head"><icon name="network" /><h2 class="mat-card__title">Sources</h2></div>
+        <div class="mat-card__body mat-stack">
+            <p class="mat-muted">The first source that works is used.</p>
+            <ol class="md-failover" data-failover-list aria-label="Sources in their order">
+                @for (var i = 0; i < Model.Lines.Count; i++) { await Line(Model.Lines[i], i + 1); }
+            </ol>
+            <template data-failover-template>@{ await Line(new EditModel.SourceLine(new EditModel.SourceOption("", "", null, null), "", ""), 0); }</template>
+            <div class="mat-sr-only" role="status" data-failover-status></div>
+            <mat-field label="Add a source" for-id="AddSource" hint="@(Model.Sources.Count == 0 ? "No source has an address yet." : null)">
+                <select id="AddSource" class="mat-select" data-failover-add required="@(Model.Lines.Count == 0)" data-msg-required="Please add a source.">
+                    <option value="">Select a source</option>
+                    @foreach (var s in Model.Sources)
+                    {
+                        <option value="@s.Id" data-name="@s.Name" data-ipv4="@s.Ipv4" data-ipv6="@s.Ipv6">@s.Name@((s.Ipv4 ?? s.Ipv6) is { } ip ? $" ({ip})" : "")</option>
+                    }
+                </select>
+            </mat-field>
+        </div>
+    </div>
 
-        <div class="mat-card">
-            <div class="mat-card__body mat-stack">
-                <div class="mat-form__grid">
-                    <mat-field label="Record" for-id="DomainEntryRef" required="true" full="true">
-                        <select id="DomainEntryRef" name="DomainEntryRef" class="mat-select" required data-msg-required="Please select a record.">
-                            @if (isNew) { <option value="">Select a record</option> }
-                            @foreach (var d in Model.AllDomains)
-                            {
-                                foreach (var entry in d.Entries)
-                                {
-                                    var sel = r != null && d.Id == r.DomainGroupId && entry.Id == r.DomainEntryId;
-                                    <option value="@(d.Id):@(entry.Id)" selected="@sel">@entry.Display · @d.Name</option>
-                                }
-                            }
-                        </select>
-                    </mat-field>
-
-                    <div class="mat-field">
-                        <label class="mat-label" for="IntervalSeconds">Re-check every (seconds)</label>
-                        <input type="number" id="IntervalSeconds" name="IntervalSeconds" value="@(r?.IntervalSeconds ?? 300)" min="0" max="86400" class="mat-input mat-mono" inputmode="numeric" />
-                        <span class="mat-error" aria-live="polite"></span>
+    <div class="mat-card">
+        <div class="mat-card__head"><icon name="sliders" /><h2 class="mat-card__title">Checks</h2></div>
+        <div class="mat-card__body mat-stack">
+            <fieldset class="mat-fieldset">
+                <legend class="mat-label">Use a source only when it answers</legend>
+                <label class="mat-check"><input type="checkbox" id="ValidatePing" name="ValidatePing" value="true" checked="@f.ValidatePing" /><span class="mat-check__text">Ping</span></label>
+                <label class="mat-check"><input type="checkbox" id="ValidateTcp" name="ValidateTcp" value="true" checked="@f.ValidateTcp" /><span class="mat-check__text">TCP port</span></label>
+            </fieldset>
+            <div class="mat-form__grid">
+                <mat-field label="Port" for-id="ValidationPort" data-show-if="#ValidateTcp" data-show-value="true" hidden="@(!f.ValidateTcp)">
+                    <input type="number" id="ValidationPort" name="ValidationPort" value="@(f.ValidationPort ?? 443)" min="1" max="65535" required class="mat-input mat-mono" inputmode="numeric" data-msg-required="Please enter a port from 1 to 65535." data-msg-range="Please enter a port from 1 to 65535." />
+                </mat-field>
+                <mat-field label="Check every" for-id="IntervalSeconds" hint="0: only when an address changes">
+                    <div class="mat-input-group">
+                        <input type="number" id="IntervalSeconds" name="IntervalSeconds" value="@f.IntervalSeconds" min="0" max="86400" required class="mat-input mat-mono" inputmode="numeric" data-msg-required="Please enter at least 15 seconds, or 0." data-msg-range="Please enter 0 to 86400 seconds." />
+                        <span class="mat-input-addon">seconds</span>
                     </div>
-
-                    <div class="mat-field mat-field--full">
-                        <label class="mat-check"><input type="checkbox" id="OnChange" name="OnChange" value="true" checked="@(r == null || r.OnChange)" /><span class="mat-check__text">React immediately when a source IP changes</span></label>
-                        @if (!isNew)
-                        {
-                            <label class="mat-check"><input type="checkbox" id="Enabled" name="Enabled" value="true" checked="@r!.Enabled" /><span class="mat-check__text">Enabled</span></label>
-                        }
-                    </div>
-                </div>
-
-                <fieldset class="mat-fieldset">
-                    <legend class="mat-label">Failover validation</legend>
-                    <div class="mat-form__grid">
-                        <div class="mat-field mat-field--full">
-                            <label class="mat-check"><input type="checkbox" id="ValidatePing" name="ValidatePing" value="true" checked="@(r != null && r.ValidatePing)" /><span class="mat-check__text">Ping (ICMP)</span></label>
-                            <label class="mat-check"><input type="checkbox" id="validateTcp" name="ValidateTcp" value="true" checked="@(r != null && r.ValidateTcp)" /><span class="mat-check__text">TCP port open</span></label>
-                        </div>
-                        <div class="mat-field" data-show-if="#validateTcp" data-show-value="true" hidden="@(r == null || !r.ValidateTcp)">
-                            <label class="mat-label" for="ValidationPort">Port</label>
-                            <input type="number" id="ValidationPort" name="ValidationPort" value="@(r?.ValidationPort ?? 443)" min="1" max="65535" class="mat-input mat-mono" inputmode="numeric" />
-                            <span class="mat-error" aria-live="polite"></span>
-                        </div>
-                    </div>
-                </fieldset>
+                </mat-field>
+            </div>
+            <div>
+                <label class="mat-check"><input type="checkbox" id="OnChange" name="OnChange" value="true" checked="@f.OnChange" /><span class="mat-check__text">Update at once when an address changes</span></label>
+                <label class="mat-check"><input type="checkbox" id="Enabled" name="Enabled" value="true" checked="@f.Enabled" /><span class="mat-check__text">Enabled</span></label>
             </div>
         </div>
+    </div>
 
-        @if (isNew)
+    <div class="mat-btn-row">
+        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
+        <a class="mat-btn mat-btn--secondary" href="/Rules"><icon name="back" /><span>Back</span></a>
+        @if (!isNew)
         {
-            <section class="mat-section">
-                <div class="mat-section__head"><h2>Failover sources</h2></div>
-                @if (Model.AllSources.SelectMany(s => s.Entries).Any())
-                {
-                    <div class="mat-card" data-failover-picker>
-                        <div class="mat-card__body mat-stack">
-                            <div data-failover-list></div>
-                            <div class="mat-form__grid">
-                                <div class="mat-field mat-field--full">
-                                    <label class="mat-label" for="newSrcSelect">Add a source</label>
-                                    <div class="mat-input-group">
-                                        <select id="newSrcSelect" class="mat-select" data-failover-select>
-                                            <option value="">Select a source</option>
-                                            @foreach (var sg in Model.AllSources)
-                                            {
-                                                foreach (var se in sg.Entries)
-                                                {
-                                                    var lbl = SrcOption(sg, se);
-                                                    <option value="@se.Id" data-label="@lbl">@lbl</option>
-                                                }
-                                            }
-                                        </select>
-                                        <button type="button" class="mat-btn mat-btn--secondary" data-failover-add><icon name="plus" /><span>Add</span></button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                }
-                else
-                {
-                    <p class="mat-muted">No sources yet. <a href="/Sources/Edit">Add a source</a> first.</p>
-                }
-            </section>
+            <span class="mat-btn-row__spacer"></span>
+            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" formnovalidate data-confirm="Delete the rule for @title?" data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
         }
+    </div>
+</form>
 
-        <div class="mat-btn-row">
-            <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>@(isNew ? "Create" : "Save")</span></button>
-            @if (!isNew)
-            {
-                <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="RunNow" asp-route-Id="@r!.Id"><icon name="play" /><span>Run now</span></button>
-            }
-            <a class="mat-btn mat-btn--secondary" href="/Rules"><icon name="back" /><span>Back</span></a>
-            @if (!isNew)
-            {
-                <span class="mat-btn-row__spacer"></span>
-                <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" asp-route-Id="@r!.Id" data-confirm="Delete this rule?" data-confirm-ok="Delete rule"><icon name="trash" /><span>Delete</span></button>
-            }
-        </div>
-    </form>
-
-    @if (!isNew)
-    {
-        <section class="mat-section">
-            <div class="mat-section__head"><h2>Failover order</h2></div>
-            <form method="post" asp-page-handler="SaveSources" class="mat-form" novalidate>
-                <input type="hidden" name="Id" value="@r!.Id" />
-                <div class="mat-card">
-                    <div class="mat-card__body">
-                        @if (r.SourceEntryIdsInOrder.Count == 0)
-                        {
-                            <p class="mat-muted">No sources yet. Add one below.</p>
-                        }
-                        else
-                        {
-                            <div>
-                            @for (int i = 0; i < r.SourceEntryIdsInOrder.Count; i++)
-                            {
-                                var sid = r.SourceEntryIdsInOrder[i];
-                                var info = Model.SourceLookup.TryGetValue(sid, out var v) ? v : null;
-                                var ip = RecordAddress.For(de?.Type.ToString() ?? "A", info?.Entry.CurrentIp, info?.Entry.CurrentIpv6);
-                                var status = info == null ? "none" : (string.IsNullOrEmpty(ip) ? "warn" : "ok");
-                                var cname = i < r.CnameTargets.Count ? r.CnameTargets[i] : "";
-                                var name = info != null ? $"{info.Group.Name} · {info.Entry.Label}" : "(unknown source)";
-                                <div class="md-failover__row @(isCname ? "md-failover__row--cname" : "")">
-                                    <span class="md-failover__index mat-mono">#@(i + 1)</span>
-                                    <div class="md-failover__name">
-                                        <div>@name</div>
-                                        <span class="@Ui.Pill(status) mat-mono">@(ip ?? "–")</span>
-                                    </div>
-                                    @if (isCname)
-                                    {
-                                        <div><input name="CnameTargets" value="@cname" class="mat-input mat-mono" placeholder="target.example.com" aria-label="CNAME target of @name" autocapitalize="none" spellcheck="false" /></div>
-                                    }
-                                    else
-                                    {
-                                        <input type="hidden" name="CnameTargets" value="@cname" />
-                                    }
-                                    <div class="md-failover__actions">
-                                        <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page-handler="MoveSource" asp-route-Id="@r.Id" asp-route-SourceId="@sid" asp-route-Dir="-1" data-tip="Move up" aria-label="Move @name up" disabled="@(i == 0)"><icon name="arrow-up" /></button>
-                                        <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page-handler="MoveSource" asp-route-Id="@r.Id" asp-route-SourceId="@sid" asp-route-Dir="1" data-tip="Move down" aria-label="Move @name down" disabled="@(i == r.SourceEntryIdsInOrder.Count - 1)"><icon name="arrow-down" /></button>
-                                        <button type="submit" class="mat-btn mat-btn--danger mat-btn--icon mat-btn--sm" asp-page-handler="RemoveSource" asp-route-Id="@r.Id" asp-route-SourceId="@sid" data-confirm="Remove @name from this rule?" data-confirm-ok="Remove" data-tip="Remove" aria-label="Remove @name"><icon name="x" /></button>
-                                    </div>
-                                    <input type="hidden" name="SourceEntryIdsInOrder" value="@sid" />
-                                </div>
-                            }
-                            </div>
-                        }
-                    </div>
-                </div>
-                @if (r.SourceEntryIdsInOrder.Count > 0)
+@if (!isNew)
+{
+    <section class="mat-section">
+        <div class="mat-section__head"><h2>History</h2></div>
+        <div class="mat-table-wrap">
+            <table class="mat-table">
+                <caption class="mat-sr-only">The latest changes of @title</caption>
+                <thead><tr><th scope="col">Time</th><th scope="col">Value</th><th scope="col">Before</th><th scope="col">Source</th></tr></thead>
+                <tbody>
+                @foreach (var h in Model.History)
                 {
-                    <div class="mat-actions">
-                        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>@(isCname ? "Save order and CNAME targets" : "Save order")</span></button>
-                    </div>
+                    <tr>
+                        <td data-label="Time" class="mat-mono mat-nowrap">@Tz.Time(h.Time, seconds: true)</td>
+                        <td data-label="Value" class="mat-mono mat-text-break">@h.Value</td>
+                        <td data-label="Before" class="mat-mono mat-muted mat-text-break">@(h.Previous ?? "–")</td>
+                        <td data-label="Source" class="mat-muted">@(h.Source == null ? "–" : Labels.SourceName(h.Source, Model.Config))</td>
+                    </tr>
                 }
-            </form>
-        </section>
-
-        <section class="mat-section">
-            <div class="mat-section__head"><h2>Add a source</h2></div>
-            <form method="post" asp-page-handler="AddSource" class="mat-form" novalidate>
-                <input type="hidden" name="Id" value="@r!.Id" />
-                <div class="mat-card">
-                    <div class="mat-card__body">
-                        <div class="mat-form__grid">
-                            <mat-field label="Source" for-id="SourceEntryId" required="true" full="true">
-                                <select id="SourceEntryId" name="SourceEntryId" class="mat-select" required data-msg-required="Please select a source.">
-                                    <option value="">Select a source</option>
-                                    @foreach (var sg in Model.AllSources)
-                                    {
-                                        foreach (var se in sg.Entries)
-                                        {
-                                            if (r.SourceEntryIdsInOrder.Contains(se.Id)) continue;
-                                            <option value="@se.Id">@SrcOption(sg, se)</option>
-                                        }
-                                    }
-                                </select>
-                            </mat-field>
-                        </div>
-                    </div>
-                </div>
-                <div class="mat-actions">
-                    <button type="submit" class="mat-btn mat-btn--primary"><icon name="plus" /><span>Add source</span></button>
-                </div>
-            </form>
-        </section>
-
-        <section class="mat-section">
-            <div class="mat-section__head"><h2>History</h2></div>
-            <div class="mat-table-wrap">
-                <table class="mat-table">
-                    <caption class="mat-sr-only">The latest changes of @de?.Display</caption>
-                    <thead><tr><th scope="col">Time (@Tz.Label())</th><th scope="col">Value</th><th scope="col" class="mat-hide-sm">Before</th><th scope="col" class="mat-hide-sm">Source</th></tr></thead>
-                    <tbody>
-                    @foreach (var h in Model.History)
-                    {
-                        <tr>
-                            <td data-label="Time" class="mat-mono mat-nowrap">@Tz.Format(h.Time)</td>
-                            <td data-label="Value" class="mat-mono">@h.Value</td>
-                            <td data-label="Before" class="mat-hide-sm mat-mono mat-muted">@(h.Previous ?? "–")</td>
-                            <td data-label="Source" class="mat-hide-sm mat-muted">@(h.Source ?? "–")</td>
-                        </tr>
-                    }
-                    @if (Model.History.Count == 0)
-                    {
-                        <tr><td colspan="4" class="mat-muted">Not written yet.</td></tr>
-                    }
-                    </tbody>
-                </table>
-            </div>
-        </section>
-    }
+                @if (Model.History.Count == 0)
+                {
+                    <tr><td colspan="4" class="mat-muted">Not written yet.</td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </section>
 }

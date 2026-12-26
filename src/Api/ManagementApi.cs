@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -211,8 +210,7 @@ public static class ManagementApi
 
     private static void RequireIp(string value, AddressFamily family, string field)
     {
-        var syntaxOk = family == AddressFamily.InterNetwork ? value.Count(ch => ch == '.') == 3 : value.Contains(':');
-        if (!syntaxOk || !IPAddress.TryParse(value, out var ip) || ip.AddressFamily != family)
+        if (!InputCheck.IsIp(value, family))
             throw ApiException.BadRequest($"'{field}' must be a valid IPv{(family == AddressFamily.InterNetwork ? "4" : "6")} address.");
     }
 

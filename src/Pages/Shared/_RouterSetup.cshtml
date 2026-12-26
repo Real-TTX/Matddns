@@ -1,0 +1,70 @@
+@model RouterSetup
+@*
+    Below a DynDNS Server source: what to enter in the router, one part per make. Only values, each with a button that copies it.
+*@
+@functions {
+    private void Value(string id, string name, string value)
+    {
+        <dt>@name</dt>
+        <dd class="md-copy">
+            <span class="mat-mono mat-text-break" id="@id">@value</span>
+            <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-copy="#@id" data-tip="Copy" aria-label="Copy: @name">@Ui.Icon("copy")</button>
+        </dd>
+    }
+
+    private void Free(string name, string text)
+    {
+        <dt>@name</dt>
+        <dd class="mat-muted">@text</dd>
+    }
+}
+<section class="mat-section" data-view-scope>
+    <div class="mat-section__head"><h2>Set up your router</h2></div>
+    @if (Model.OpenedLocally)
+    {
+        <div class="mat-alert mat-alert--warning" role="status"><icon name="alert" /><div class="mat-alert__body">Open Matddns by an address the router can reach, then copy the values.</div></div>
+    }
+    <div class="mat-card">
+        <div class="mat-card__body mat-stack">
+            <div>
+                <div class="mat-seg" role="group" aria-label="Router">
+                    <button type="button" class="mat-seg__btn" data-view-switch="fritzbox" aria-pressed="true">FRITZ!Box</button>
+                    <button type="button" class="mat-seg__btn" data-view-switch="unifi" aria-pressed="false">UniFi</button>
+                    <button type="button" class="mat-seg__btn" data-view-switch="other" aria-pressed="false">Other</button>
+                </div>
+            </div>
+
+            <div class="mat-stack" data-view="fritzbox">
+                <p>Internet &gt; Permit Access &gt; DynDNS, provider: User-defined.</p>
+                <dl class="mat-kv">
+                    @{ Value("fritz-url", "Update URL", Model.FritzUrl); }
+                    @if (Model.Namespace != null) { Value("fritz-domain", "Domain name", Model.Hostname); Free("Username, password", "anything"); }
+                    else { Free("Domain name, username, password", "anything"); }
+                </dl>
+            </div>
+
+            <div class="mat-stack" data-view="unifi" hidden>
+                <p>Settings &gt; Internet &gt; your WAN &gt; Dynamic DNS &gt; Create New.</p>
+                <dl class="mat-kv">
+                    @{
+                        Value("unifi-service", "Service", "custom");
+                        if (Model.Namespace != null) { Value("unifi-hostname", "Hostname", Model.Hostname); }
+                        else { Free("Hostname", $"anything, for example {Model.Hostname}"); }
+                        Value("unifi-username", "Username", "matddns");
+                        Value("unifi-password", "Password", Model.Token);
+                        Value("unifi-server", "Server", Model.UnifiServer);
+                    }
+                </dl>
+                <p class="mat-hint">Enter Server without https://. UniFi sends IPv4 only.</p>
+            </div>
+
+            <div class="mat-stack" data-view="other" hidden>
+                <dl class="mat-kv">
+                    @{ Value("other-url", "Update URL", Model.UpdateUrl); }
+                </dl>
+            </div>
+
+            <p class="mat-small"><a class="md-textlink" href="@(Ui.App.Docs)#the-router-does-not-reach-matddns" target="_blank" rel="noopener noreferrer">The router does not reach Matddns?</a></p>
+        </div>
+    </div>
+</section>

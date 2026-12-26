@@ -1,5 +1,6 @@
 using System.Globalization;
 using Matddns.Models;
+using Matddns.Services;
 
 namespace Matddns.Support;
 
@@ -43,8 +44,8 @@ public static class Navigation
             ]),
             new("Administration",
             [
+                new("Settings", "/System", "settings"),
                 new("Users", "/Users", "users"),
-                new("System", "/System", "settings"),
                 new("Log", "/Log", "file-text"),
             ]),
         ];
@@ -57,6 +58,17 @@ public static class Navigation
         var rules = config.Rules.Count(r => r.Enabled && !r.Dynamic
             && (r.LastResult is "no source" or "target missing" || (r.LastResult?.StartsWith("err", StringComparison.OrdinalIgnoreCase) ?? false)));
         return (sources, rules);
+    }
+
+    /// <summary>
+    /// What the badges of the menu count: <see cref="Problems(AppConfig)"/>, the sources that never answered and have no entry that could say so
+    /// (<paramref name="attempts"/>), and the dynamic rules that cannot create a record.
+    /// </summary>
+    public static (int SourceProblems, int RuleProblems) Problems(AppConfig config, SourceAttempts attempts, HistoryService history)
+    {
+        var (sources, rules) = Problems(config);
+        return (sources + config.Sources.Count(g => Labels.NeverAnswered(g, attempts.Of(g.Id))),
+            rules + config.Rules.Count(r => r.Dynamic && RuleView.Of(r, config, history).State == "err"));
     }
 
     /// <summary>

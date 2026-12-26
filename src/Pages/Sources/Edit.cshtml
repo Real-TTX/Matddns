@@ -2,53 +2,52 @@
 @model Matddns.Pages.Sources.EditModel
 @{
     var g = Model.Group;
+    var f = Model.Form;
     var isNew = Model.IsNew;
-    var kind = g?.Kind ?? SourceKind.PublicIp;
+    var kind = f.Kind;
     ViewData["Title"] = isNew ? "New source" : g!.Name;
     ViewData["ManagedBy"] = g?.ManagedBy;
     ViewData["Crumbs"] = Crumbs.Of(("Sources", "/Sources"), (isNew ? "New source" : g!.Name, null));
     ViewData["ActiveHref"] = "/Sources";
     var keep = isNew ? "" : "Leave empty to keep the current one";
 
-    // DynDNS Server (push) receiver: the URLs shown to the device or router
-    var baseUrl = Model.BaseUrl;
-    var token = g?.Push?.Token ?? "";
-    var host = baseUrl.Replace("https://", "").Replace("http://", "");
-    var isDyn = Model.DynamicRule != null;
-    var baseFqdn = Model.DynamicRule?.DynamicBaseFqdn ?? "";
-    var pushUrl = isDyn ? $"{baseUrl}/update?token={token}&hostname=<name>.{baseFqdn}&myip=%i" : $"{baseUrl}/api/update?token={token}&ipv4=<your-ipv4>&ipv6=<your-ipv6>";
-    var fritzUrl = isDyn ? $"{baseUrl}/nic/update?token={token}&hostname=<domain>&ipv4=<ipaddr>&ipv6=<ip6addr>" : $"{baseUrl}/nic/update?token={token}&ipv4=<ipaddr>&ipv6=<ip6addr>";
-    var unifiServer = isDyn ? $"{host}/update?token=%p&hostname=%h&ipv4=%i" : $"{host}/update?token=%p&ipv4=%i";
+    // A new source has the fields of every kind in the form and shows those of the chosen one (data-show-if); a saved source keeps its kind and has only its own.
+    bool Has(SourceKind k) => isNew || kind == k;
+    string KindsWhere(Func<SourceKind, bool> which) => string.Join(",", Enum.GetValues<SourceKind>().Where(which));
+
+    string KindHint(SourceKind k) => k switch
+    {
+        SourceKind.PublicIp => "Matddns asks a service on the internet for its own address.",
+        SourceKind.Unifi => "Matddns reads the WAN addresses from the gateway.",
+        SourceKind.Static => "An address that never changes.",
+        SourceKind.Push => "Your router reports its address to Matddns.",
+        SourceKind.Dns => "Matddns looks up the address of a hostname.",
+        SourceKind.Fritzbox => "Matddns reads the address from the FRITZ!Box.",
+        SourceKind.UnifiCloud => "Matddns reads the WAN addresses through the UniFi cloud.",
+        _ => "Matddns takes the addresses from another Matddns.",
+    };
 }
 
-@if (!string.IsNullOrEmpty(Model.TestResult))
-{
-    <div class="mat-alert @(Model.TestOk ? "mat-alert--success" : "mat-alert--danger")" role="@(Model.TestOk ? "status" : "alert")">
-        <icon name="@(Model.TestOk ? "check-circle" : "x-circle")" />
-        <div class="mat-alert__body"><span class="mat-alert__title">@(Model.TestOk ? "Test succeeded" : "Test failed")</span><span class="mat-mono">@Model.TestResult</span></div>
-    </div>
-}
-
-<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" class="mat-form" novalidate>
+<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" asp-route-id="@g?.Id" class="mat-form" novalidate>
     @if (!isNew) { <input type="hidden" name="Id" value="@g!.Id" /> }
     <partial name="_ValidationSummary" />
 
     <div class="mat-card">
         <div class="mat-card__body mat-stack">
             <div class="mat-form__grid">
-                <mat-field label="Name" for-id="Name" required="true">
-                    <input type="text" id="Name" name="Name" value="@(g?.Name ?? "")" class="mat-input" required placeholder="e.g. Home UniFi" data-msg-required="Please enter a name." />
-                </mat-field>
-
                 @if (isNew)
                 {
-                    <mat-field label="Type" for-id="kindSelect">
-                        <select name="Kind" id="kindSelect" class="mat-select">
+                    <mat-field label="Type" for-id="Kind">
+                        <select name="Kind" id="Kind" class="mat-select">
                             @foreach (var k in Enum.GetValues<SourceKind>())
                             {
-                                <option value="@k">@Labels.Source(k)</option>
+                                <option value="@k" selected="@(k == kind)">@Labels.Source(k)</option>
                             }
                         </select>
+                        @foreach (var k in Enum.GetValues<SourceKind>())
+                        {
+                            <span class="mat-hint" data-show-if="#Kind" data-show-value="@k" hidden="@(k != kind)">@KindHint(k)</span>
+                        }
                     </mat-field>
                 }
                 else
@@ -57,322 +56,235 @@
                         <input type="text" id="kindFixed" value="@Labels.Source(kind)" class="mat-input mat-input--plain" readonly />
                     </mat-field>
                 }
-
-                @if (isNew || kind != SourceKind.Push)
-                {
-                    <div class="mat-field mat-field--full" data-show-if="#kindSelect" data-show-value="PublicIp,Unifi,UnifiCloud,Static,Dns,Fritzbox,Matddns">
-                        <label class="mat-label" for="IntervalSeconds">Check every (seconds)</label>
-                        <input type="number" id="IntervalSeconds" name="IntervalSeconds" value="@(g?.IntervalSeconds ?? 60)" min="15" class="mat-input mat-mono" inputmode="numeric" data-msg-range="Please enter at least 15 seconds." />
-                        <span class="mat-error" aria-live="polite"></span>
-                    </div>
-                }
-            </div>
-
-            @* The type-specific fields: all are in the form, only the block of the chosen type is shown (data-show-if). *@
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Unifi" hidden="@(kind != SourceKind.Unifi)">
-                <mat-field label="Base URL" for-id="UniUrl">
-                    <input type="text" id="UniUrl" name="UniUrl" value="@(g?.Unifi?.BaseUrl ?? "")" class="mat-input mat-mono" placeholder="https://10.10.0.1" autocapitalize="none" spellcheck="false" />
-                </mat-field>
-                <mat-field label="Site" for-id="UniSite">
-                    <input type="text" id="UniSite" name="UniSite" value="@(g?.Unifi?.Site ?? "default")" class="mat-input mat-mono" autocapitalize="none" />
-                </mat-field>
-                <mat-field label="Username" for-id="UniUser">
-                    <input type="text" id="UniUser" name="UniUser" value="@(g?.Unifi?.Username ?? "")" class="mat-input" autocomplete="off" autocapitalize="none" />
-                </mat-field>
-                <mat-field label="Password" for-id="UniPass">
-                    <input type="password" id="UniPass" name="UniPass" class="mat-input" placeholder="@keep" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="UniIgnoreCert" name="UniIgnoreCert" value="true" checked="@(g?.Unifi?.IgnoreCertificate != false)" /><span class="mat-check__text">Ignore the self-signed certificate</span></label>
-                </div>
-            </div>
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Static" hidden="@(kind != SourceKind.Static)">
-                <mat-field label="Static IPv4" for-id="StaticIp">
-                    <input type="text" id="StaticIp" name="StaticIp" value="@(g?.Static?.Ip ?? "")" class="mat-input mat-mono" placeholder="203.0.113.10" inputmode="decimal" autocapitalize="none" spellcheck="false" />
-                </mat-field>
-                <mat-field label="Static IPv6" for-id="StaticIpv6">
-                    <input type="text" id="StaticIpv6" name="StaticIpv6" value="@(g?.Static?.Ipv6 ?? "")" class="mat-input mat-mono" placeholder="2001:db8::1" autocapitalize="none" spellcheck="false" />
+                <mat-field label="Name" for-id="Name" required="true">
+                    <input type="text" id="Name" name="Name" value="@f.Name" class="mat-input" required placeholder="Home" data-msg-required="Please enter a name." />
                 </mat-field>
             </div>
 
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Dns" hidden="@(kind != SourceKind.Dns)">
-                <mat-field label="Hostname" for-id="DnsHost" full="true">
-                    <input type="text" id="DnsHost" name="DnsHost" value="@(g?.Dns?.Hostname ?? "")" class="mat-input mat-mono" placeholder="xxxxxxxx.myfritz.net" autocapitalize="none" spellcheck="false" />
-                </mat-field>
-            </div>
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Fritzbox" hidden="@(kind != SourceKind.Fritzbox)">
-                <mat-field label="Address (TR-064)" for-id="FbUrl" full="true">
-                    <input type="text" id="FbUrl" name="FbUrl" value="@(g?.Fritzbox?.BaseUrl ?? "")" class="mat-input mat-mono" placeholder="http://fritz.box:49000 or https://xxxxxxxx.myfritz.net:port" autocapitalize="none" spellcheck="false" />
-                </mat-field>
-                <mat-field label="Username" for-id="FbUser">
-                    <input type="text" id="FbUser" name="FbUser" value="@(g?.Fritzbox?.Username ?? "")" class="mat-input" autocomplete="off" autocapitalize="none" />
-                </mat-field>
-                <mat-field label="Password" for-id="FbPass">
-                    <input type="password" id="FbPass" name="FbPass" class="mat-input" placeholder="@keep" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="FbIgnoreCert" name="FbIgnoreCert" value="true" checked="@(g?.Fritzbox?.IgnoreCertificate == true)" /><span class="mat-check__text">Ignore the self-signed certificate (MyFRITZ! TLS)</span></label>
-                </div>
-            </div>
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Matddns" hidden="@(kind != SourceKind.Matddns)">
-                <mat-field label="Peer base URL" for-id="MdUrl" full="true">
-                    <input type="url" id="MdUrl" name="MdUrl" value="@(g?.Matddns?.BaseUrl ?? "")" class="mat-input" placeholder="https://dyndns.example.com" autocapitalize="none" spellcheck="false" data-msg-type="Please enter an address like https://dyndns.example.com." />
-                </mat-field>
-                <mat-field label="Token" for-id="MdToken" full="true">
-                    <input type="password" id="MdToken" name="MdToken" class="mat-input" placeholder="@(isNew ? "A DynDNS Server token on the peer" : keep)" autocomplete="new-password" />
-                </mat-field>
-            </div>
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="UnifiCloud" hidden="@(kind != SourceKind.UnifiCloud)">
-                <mat-field label="API key" for-id="UcKey" full="true">
-                    <input type="password" id="UcKey" name="UcKey" class="mat-input" placeholder="@(isNew ? "Site Manager key (unifi.ui.com, API)" : keep)" autocomplete="new-password" />
-                </mat-field>
-            </div>
-
-            @if (!isNew && kind == SourceKind.Push)
+            @if (Has(SourceKind.Unifi))
             {
-                <div class="mat-form__grid">
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Unifi" hidden="@(kind != SourceKind.Unifi)">
+                    <mat-field label="Address" for-id="UniUrl" required="true">
+                        <input type="url" id="UniUrl" name="UniUrl" value="@f.UniUrl" class="mat-input mat-mono" required placeholder="https://192.168.1.1" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the address of the console." data-msg-type="Please enter an address like https://192.168.1.1." />
+                    </mat-field>
+                    <mat-field label="Site" for-id="UniSite">
+                        <input type="text" id="UniSite" name="UniSite" value="@f.UniSite" class="mat-input mat-mono" placeholder="default" autocapitalize="none" spellcheck="false" />
+                    </mat-field>
+                    <mat-field label="Username" for-id="UniUser" required="true">
+                        <input type="text" id="UniUser" name="UniUser" value="@f.UniUser" class="mat-input" required autocomplete="off" autocapitalize="none" data-msg-required="Please enter the username." />
+                    </mat-field>
+                    <mat-field label="Password" for-id="UniPass" required="@isNew">
+                        <input type="password" id="UniPass" name="UniPass" class="mat-input" required="@isNew" placeholder="@keep" autocomplete="new-password" data-msg-required="Please enter the password." />
+                    </mat-field>
                     <div class="mat-field mat-field--full">
-                        <label class="mat-label" for="pushUrl">Update URL</label>
-                        <div class="mat-input-group">
-                            <input class="mat-input mat-mono" id="pushUrl" value="@pushUrl" readonly />
-                            <button type="button" class="mat-btn mat-btn--secondary" data-copy="#pushUrl"><icon name="copy" /><span>Copy</span></button>
-                        </div>
-                    </div>
-                    <div class="mat-field mat-field--full">
-                        <label class="mat-label" for="pushToken">Token</label>
-                        <div class="mat-input-group">
-                            <input class="mat-input mat-mono" id="pushToken" value="@token" readonly />
-                            <button type="button" class="mat-btn mat-btn--secondary" data-copy="#pushToken"><icon name="copy" /><span>Copy</span></button>
-                        </div>
-                    </div>
-                    <div class="mat-field mat-field--full">
-                        <div><button type="button" class="mat-btn mat-btn--secondary" data-dialog-open="pushDocs" aria-haspopup="dialog"><icon name="file-text" /><span>Setup for a router</span></button></div>
+                        <label class="mat-check"><input type="checkbox" id="UniIgnoreCert" name="UniIgnoreCert" value="true" checked="@f.UniIgnoreCert" /><span class="mat-check__text">Accept a self-signed certificate</span></label>
                     </div>
                 </div>
+            }
+
+            @if (Has(SourceKind.Static))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Static" hidden="@(kind != SourceKind.Static)">
+                    <mat-field label="IPv4 address" for-id="StaticIp">
+                        <input type="text" id="StaticIp" name="StaticIp" value="@f.StaticIp" class="mat-input mat-mono" placeholder="203.0.113.10" inputmode="decimal" autocapitalize="none" spellcheck="false" />
+                    </mat-field>
+                    <mat-field label="IPv6 address" for-id="StaticIpv6">
+                        <input type="text" id="StaticIpv6" name="StaticIpv6" value="@f.StaticIpv6" class="mat-input mat-mono" placeholder="2001:db8::1" autocapitalize="none" spellcheck="false" />
+                    </mat-field>
+                </div>
+            }
+
+            @if (Has(SourceKind.Dns))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Dns" hidden="@(kind != SourceKind.Dns)">
+                    <mat-field label="Hostname" for-id="DnsHost" full="true" required="true">
+                        <input type="text" id="DnsHost" name="DnsHost" value="@f.DnsHost" class="mat-input mat-mono" required placeholder="xxxxxxxx.myfritz.net" autocapitalize="none" spellcheck="false" data-msg-required="Please enter a hostname, for example xxxxxxxx.myfritz.net." />
+                    </mat-field>
+                </div>
+            }
+
+            @if (Has(SourceKind.Fritzbox))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Fritzbox" hidden="@(kind != SourceKind.Fritzbox)">
+                    <mat-field label="Address" for-id="FbUrl" full="true" hint="Empty: http://fritz.box:49000">
+                        <input type="url" id="FbUrl" name="FbUrl" value="@f.FbUrl" class="mat-input mat-mono" placeholder="http://fritz.box:49000" autocapitalize="none" spellcheck="false" data-msg-type="Please enter an address like http://fritz.box:49000." />
+                    </mat-field>
+                    <mat-field label="Username" for-id="FbUser">
+                        <input type="text" id="FbUser" name="FbUser" value="@f.FbUser" class="mat-input" autocomplete="off" autocapitalize="none" />
+                    </mat-field>
+                    <mat-field label="Password" for-id="FbPass">
+                        <input type="password" id="FbPass" name="FbPass" class="mat-input" placeholder="@keep" autocomplete="new-password" />
+                    </mat-field>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check"><input type="checkbox" id="FbIgnoreCert" name="FbIgnoreCert" value="true" checked="@f.FbIgnoreCert" /><span class="mat-check__text">Accept a self-signed certificate</span></label>
+                    </div>
+                </div>
+            }
+
+            @if (Has(SourceKind.Matddns))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Matddns" hidden="@(kind != SourceKind.Matddns)">
+                    <mat-field label="Address" for-id="MdUrl" full="true" required="true">
+                        <input type="url" id="MdUrl" name="MdUrl" value="@f.MdUrl" class="mat-input mat-mono" required placeholder="https://dyndns.example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the address of the other Matddns." data-msg-type="Please enter an address like https://dyndns.example.com." />
+                    </mat-field>
+                    <mat-field label="Token" for-id="MdToken" full="true" required="@isNew">
+                        <input type="password" id="MdToken" name="MdToken" class="mat-input" required="@isNew" placeholder="@(isNew ? "Token of a DynDNS Server source there" : keep)" autocomplete="new-password" data-msg-required="Please enter the token." />
+                    </mat-field>
+                </div>
+            }
+
+            @if (Has(SourceKind.UnifiCloud))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="UnifiCloud" hidden="@(kind != SourceKind.UnifiCloud)">
+                    <mat-field label="API key" for-id="UcKey" full="true" required="@isNew">
+                        <input type="password" id="UcKey" name="UcKey" class="mat-input" required="@isNew" placeholder="@(isNew ? "Site Manager key (unifi.ui.com, API)" : keep)" autocomplete="new-password" data-msg-required="Please enter the API key." />
+                    </mat-field>
+                </div>
+            }
+
+            @if (isNew || SourceForm.IsPolled(kind))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="@KindsWhere(SourceForm.IsPolled)" hidden="@(!SourceForm.IsPolled(kind))">
+                    <mat-field label="Check every" for-id="IntervalSeconds">
+                        <div class="mat-input-group">
+                            <input type="number" id="IntervalSeconds" name="IntervalSeconds" value="@f.IntervalSeconds" min="15" required class="mat-input mat-mono" inputmode="numeric" data-msg-required="Please enter at least 15 seconds." data-msg-range="Please enter at least 15 seconds." />
+                            <span class="mat-input-addon">seconds</span>
+                        </div>
+                    </mat-field>
+                </div>
+            }
+
+            @if (g?.Push is { } push)
+            {
+                <mat-field label="Token" for-id="pushToken">
+                    <div class="mat-input-group">
+                        <input class="mat-input mat-mono" id="pushToken" value="@push.Token" readonly />
+                        <button type="button" class="mat-btn mat-btn--secondary mat-btn--icon" data-copy="#pushToken" data-tip="Copy" aria-label="Copy the token"><icon name="copy" /></button>
+                        <button type="submit" form="new-token" class="mat-btn mat-btn--secondary" data-confirm="Create a new token for @g.Name? The router must get the new one." data-confirm-ok="Create"><icon name="refresh" /><span>New token</span></button>
+                    </div>
+                </mat-field>
             }
         </div>
     </div>
 
+    @if (Model.Test is { } test)
+    {
+        <div class="mat-alert @(test.Ok ? "mat-alert--success" : "mat-alert--danger")" role="@(test.Ok ? "status" : "alert")" data-attention>
+            <icon name="@(test.Ok ? "check-circle" : "x-circle")" />
+            <div class="mat-alert__body">
+                <span class="mat-alert__title">@test.Title</span>
+                @if (test.Details != null) { <div class="mat-small mat-mono mat-text-break">@test.Details</div> }
+                @if (f.HasSecret) { <div>Enter the @(kind switch { SourceKind.UnifiCloud => "key", SourceKind.Matddns => "token", _ => "password" }) again before you save.</div> }
+            </div>
+        </div>
+    }
+
     <div class="mat-btn-row">
-        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>@(isNew ? "Create" : "Save")</span></button>
-        @if (!isNew)
+        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
+        @if (isNew || SourceForm.IsTestable(kind))
         {
-            @if (kind == SourceKind.Unifi || kind == SourceKind.PublicIp || kind == SourceKind.Dns || kind == SourceKind.Fritzbox || kind == SourceKind.Matddns)
-            {
-                <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Test" name="Id" value="@g!.Id"><icon name="plug" /><span>Test connection</span></button>
-            }
-            @if (kind != SourceKind.Push)
-            {
-                <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Refresh" name="Id" value="@g!.Id"><icon name="refresh" /><span>Check now</span></button>
-            }
-            @if (kind == SourceKind.Push)
-            {
-                <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="RegenerateToken" name="Id" value="@g!.Id" data-confirm="Generate a new token? The old one stops working at once, so update the device afterwards." data-confirm-ok="Generate"><icon name="refresh" /><span>New token</span></button>
-            }
+            <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Test" asp-route-id="@g?.Id" formnovalidate data-show-if="#Kind" data-show-value="@KindsWhere(SourceForm.IsTestable)" hidden="@(!SourceForm.IsTestable(kind))"><icon name="plug" /><span>Test connection</span></button>
         }
         <a class="mat-btn mat-btn--secondary" href="/Sources"><icon name="back" /><span>Back</span></a>
         @if (!isNew)
         {
             <span class="mat-btn-row__spacer"></span>
-            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" name="Id" value="@g!.Id" data-confirm="Delete the source @g.Name and all its entries? Rules that use it lose it." data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
+            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" formnovalidate data-confirm="Delete the source @g!.Name? Rules that use it lose it." data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
         }
     </div>
 </form>
 
-@if (!isNew && kind != SourceKind.UnifiCloud)
+@if (g?.Push is { } receiver)
 {
-    <section class="mat-section">
-        <div class="mat-section__head"><h2>Entries</h2></div>
-        <div class="mat-table-wrap">
-            <table class="mat-table">
-                <caption class="mat-sr-only">Entries of @g!.Name</caption>
-                <thead>
-                    <tr>
-                        <th scope="col">Label</th>
-                        <th scope="col" class="mat-hide-sm">Interface</th>
-                        <th scope="col">IPv4</th>
-                        <th scope="col" class="mat-hide-sm">IPv6</th>
-                        <th scope="col" class="mat-hide-sm">Last check (@Tz.Label())</th>
-                        <th scope="col">Status</th>
-                        @if (kind == SourceKind.Unifi) { <th scope="col"><span class="mat-sr-only">Actions</span></th> }
-                    </tr>
-                </thead>
-                <tbody>
-                @foreach (var e in g.Entries)
-                {
-                    var noIp = string.IsNullOrEmpty(e.CurrentIp) && string.IsNullOrEmpty(e.CurrentIpv6);
-                    var status = e.LastError == null ? (noIp ? "warn" : "ok") : "err";
-                    <tr>
-                        <td data-label="Label"><div class="mat-table__name"><span>@e.Label</span></div></td>
-                        <td data-label="Interface" class="mat-hide-sm mat-mono">@(e.InterfaceName ?? "–")</td>
-                        <td data-label="IPv4" class="mat-mono">@(e.CurrentIp ?? "–")</td>
-                        <td data-label="IPv6" class="mat-hide-sm mat-mono">@(e.CurrentIpv6 ?? "–")</td>
-                        <td data-label="Last check" class="mat-hide-sm mat-muted mat-nowrap">@Tz.Format(e.LastChecked)</td>
-                        <td data-label="Status"><span class="@Ui.Pill(status)" title="@(e.LastError ?? "")">@(e.LastError != null ? "Error" : (noIp ? "Pending" : "OK"))</span></td>
-                        @if (kind == SourceKind.Unifi)
-                        {
-                            <td class="mat-table__cell-actions">
-                                <div class="mat-table__actions">
-                                    <form method="post" asp-page-handler="DeleteEntry" data-confirm="Remove the entry @e.Label?" data-confirm-ok="Remove" data-confirm-danger>
-                                        <input type="hidden" name="Id" value="@g.Id" />
-                                        <input type="hidden" name="EntryId" value="@e.Id" />
-                                        <button type="submit" class="mat-btn mat-btn--danger mat-btn--icon mat-btn--sm" aria-label="Remove @e.Label" data-tip="Remove"><icon name="trash" /></button>
-                                    </form>
-                                </div>
-                            </td>
-                        }
-                    </tr>
-                }
-                </tbody>
-            </table>
-        </div>
-    </section>
+    // outside the form above: Enter in one of its fields must never ask for a new token
+    <form method="post" asp-page-handler="RegenerateToken" id="new-token" hidden><input type="hidden" name="Id" value="@g.Id" /></form>
+    <partial name="_RouterSetup" model="new RouterSetup(Model.BaseUrl, receiver.Token, Model.DynamicRule?.DynamicBaseFqdn, Model.OpenedLocally)" />
 }
 
-@if (!isNew && kind == SourceKind.UnifiCloud)
+@if (g != null)
 {
+    var gateways = kind == SourceKind.UnifiCloud;
+    var wans = kind == SourceKind.Unifi;
     <section class="mat-section">
-        <div class="mat-section__head"><h2>Gateways</h2></div>
-        <div class="mat-table-wrap">
-            <table class="mat-table">
-                <caption class="mat-sr-only">Gateways of @g!.Name</caption>
-                <thead><tr><th scope="col">Gateway</th><th scope="col">IPv4</th><th scope="col" class="mat-hide-sm">IPv6</th><th scope="col" class="mat-hide-sm">Last check (@Tz.Label())</th><th scope="col">Status</th><th scope="col"><span class="mat-sr-only">Actions</span></th></tr></thead>
-                <tbody>
-                @foreach (var e in g.Entries)
-                {
-                    var noIp = string.IsNullOrEmpty(e.CurrentIp) && string.IsNullOrEmpty(e.CurrentIpv6);
-                    var status = e.LastError == null ? (noIp ? "warn" : "ok") : "err";
-                    <tr>
-                        <td data-label="Gateway"><div class="mat-table__name"><span>@e.Label</span></div></td>
-                        <td data-label="IPv4" class="mat-mono">@(e.CurrentIp ?? "–")</td>
-                        <td data-label="IPv6" class="mat-hide-sm mat-mono">@(e.CurrentIpv6 ?? "–")</td>
-                        <td data-label="Last check" class="mat-hide-sm mat-muted mat-nowrap">@Tz.Format(e.LastChecked)</td>
-                        <td data-label="Status"><span class="@Ui.Pill(status)" title="@(e.LastError ?? "")">@(e.LastError != null ? "Error" : (noIp ? "Pending" : "OK"))</span></td>
-                        <td class="mat-table__cell-actions">
-                            <div class="mat-table__actions">
-                                <form method="post" asp-page-handler="DeleteEntry" data-confirm="Remove the gateway @e.Label?" data-confirm-ok="Remove" data-confirm-danger>
-                                    <input type="hidden" name="Id" value="@g.Id" />
-                                    <input type="hidden" name="EntryId" value="@e.Id" />
-                                    <button type="submit" class="mat-btn mat-btn--danger mat-btn--icon mat-btn--sm" aria-label="Remove @e.Label" data-tip="Remove"><icon name="trash" /></button>
-                                </form>
-                            </div>
-                        </td>
-                    </tr>
-                }
-                @if (g.Entries.Count == 0)
-                {
-                    <tr><td colspan="6" class="mat-muted">No gateways added yet. Pick one below.</td></tr>
-                }
-                </tbody>
-            </table>
-        </div>
-    </section>
-
-    <section class="mat-section">
-        <div class="mat-section__head"><h2>Add a gateway</h2></div>
-        @if (!string.IsNullOrEmpty(Model.GatewayError))
+        <div class="mat-section__head"><h2>@(gateways ? "Gateways" : "Addresses")</h2></div>
+        @if (g.Entries.Count == 0)
         {
-            <div class="mat-alert mat-alert--danger" role="alert"><icon name="x-circle" /><div class="mat-alert__body">@Model.GatewayError</div></div>
-        }
-        else if (Model.AvailableGateways.Count == 0)
-        {
-            <p class="mat-muted">@(g.Entries.Count > 0 ? "All visible gateways are already added." : "No gateways are visible for this key.")</p>
+            <div class="mat-empty mat-empty--framed">
+                <span class="mat-empty__icon"><icon name="network" /></span>
+                @if (gateways) { <div class="mat-empty__title">No gateways yet</div> }
+                else
+                {
+                    <div class="mat-empty__title">No address yet</div>
+                    @if (Model.Attempt == null) { <p>Matddns has not asked this source yet.</p> }
+                    else if (Model.Attempt.LastError is { } failure)
+                    {
+                        <p>@Labels.SourceReason(failure)</p>
+                        if (Labels.SourceReason(failure) != failure) { <p class="mat-small mat-muted mat-text-break">@failure</p> }
+                    }
+                    else { <p>The source answered without an address.</p> }
+                }
+            </div>
         }
         else
         {
-            <form method="post" asp-page-handler="AddGateway" class="mat-form" novalidate>
-                <input type="hidden" name="Id" value="@g.Id" />
-                <div class="mat-card">
-                    <div class="mat-card__body">
-                        <div class="mat-form__grid">
-                            <mat-field label="Gateway" for-id="HostId">
-                                <select id="HostId" name="HostId" class="mat-select" required>
-                                    @foreach (var h in Model.AvailableGateways)
-                                    {
-                                        <option value="@h.Id">@h.Name (@(h.Ipv4 ?? h.Ipv6 ?? "no IP"))</option>
-                                    }
-                                </select>
-                            </mat-field>
-                            <mat-field label="Alias" for-id="Alias">
-                                <input type="text" id="Alias" name="Alias" class="mat-input" placeholder="Optional, defaults to the gateway name" autocomplete="off" />
-                            </mat-field>
-                        </div>
-                    </div>
-                </div>
-                <div class="mat-actions">
-                    <button type="submit" class="mat-btn mat-btn--primary"><icon name="plus" /><span>Add gateway</span></button>
-                </div>
-            </form>
+            <div class="mat-table-wrap">
+                <table class="mat-table">
+                    <caption class="mat-sr-only">@(gateways ? "Gateways" : "Addresses") of @g.Name</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">@(gateways ? "Gateway" : "Name")</th>
+                            @if (wans) { <th scope="col" class="mat-hide-sm">Interface</th> }
+                            <th scope="col">IPv4</th>
+                            <th scope="col">IPv6</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Last check</th>
+                            @if (wans) { <th scope="col"><span class="mat-sr-only">Actions</span></th> }
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var e in g.Entries)
+                    {
+                        var status = Labels.State(e);
+                        <tr>
+                            <td data-label="Name" class="mat-table__primary"><div class="mat-table__name">@if (gateways) { <a href="/Sources/Gateway?source=@g.Id&amp;entry=@e.Id">@e.Label</a> } else { <span>@e.Label</span> }</div></td>
+                            @if (wans) { <td data-label="Interface" class="mat-hide-sm mat-mono">@(e.InterfaceName ?? "–")</td> }
+                            <td data-label="IPv4" class="mat-mono">@(e.CurrentIp ?? "–")</td>
+                            <td data-label="IPv6" class="mat-mono mat-text-break">@(e.CurrentIpv6 ?? "–")</td>
+                            <td data-label="Status">
+                                <span class="@Ui.Pill(status)">@Labels.StateText(status)</span>
+                                @if (e.LastError != null) { <div class="mat-small mat-muted">@Labels.SourceReason(e.LastError)</div> }
+                            </td>
+                            <td data-label="Last check" class="mat-muted mat-nowrap">@Tz.Relative(e.LastChecked)</td>
+                            @if (wans)
+                            {
+                                <td class="mat-table__cell-actions">
+                                    <div class="mat-table__actions">
+                                        <form method="post" asp-page-handler="DeleteEntry" data-confirm="Remove @e.Label? Rules that use it lose it." data-confirm-ok="Remove" data-confirm-danger>
+                                            <input type="hidden" name="Id" value="@g.Id" />
+                                            <input type="hidden" name="EntryId" value="@e.Id" />
+                                            <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" aria-label="Remove @e.Label" data-tip="Remove"><icon name="trash" /></button>
+                                        </form>
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (gateways || SourceForm.IsPolled(kind))
+        {
+            <div class="mat-actions">
+                @if (gateways) { <a class="mat-btn mat-btn--secondary" href="/Sources/Gateway?source=@g.Id"><icon name="plus" /><span>New gateway</span></a> }
+                @if (SourceForm.IsPolled(kind) && (!gateways || g.Entries.Count > 0))
+                {
+                    <form method="post" asp-page-handler="Refresh">
+                        <input type="hidden" name="Id" value="@g.Id" />
+                        <button type="submit" class="mat-btn mat-btn--secondary"><icon name="refresh" /><span>Check now</span></button>
+                    </form>
+                }
+            </div>
         }
     </section>
-}
-
-@if (!isNew && kind == SourceKind.Push)
-{
-    <dialog class="mat-dialog mat-dialog--lg" id="pushDocs" aria-labelledby="pushDocs-title">
-        <div class="mat-dialog__form">
-            <div class="mat-dialog__head">
-                <icon name="file-text" />
-                <h2 class="mat-dialog__title" id="pushDocs-title">DynDNS Server: setup</h2>
-                <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-dialog__close" data-dialog-close aria-label="Close"><icon name="x" /></button>
-            </div>
-            <div class="mat-dialog__body mat-stack">
-                <p class="mat-muted">The token is already filled in below. Use an address of this server that the device can reach, not localhost.</p>
-
-                <div class="mat-accordion">
-                    <details class="mat-accordion__item" name="pushdocs" open>
-                        <summary>FRITZ!Box<icon name="chevron-down" /></summary>
-                        <div class="mat-accordion__body mat-stack mat-stack--sm">
-                            <div class="mat-field">
-                                <label class="mat-label" for="fritzUrl">Update URL</label>
-                                <div class="mat-input-group">
-                                    <input class="mat-input mat-mono" id="fritzUrl" value="@fritzUrl" readonly />
-                                    <button type="button" class="mat-btn mat-btn--secondary" data-copy="#fritzUrl"><icon name="copy" /><span>Copy</span></button>
-                                </div>
-                            </div>
-                            @if (isDyn)
-                            {
-                                <p>Internet, Permit Access, DynDNS, <em>custom provider</em>. Set <strong>Domain name</strong> to <code>&lt;name&gt;.@baseFqdn</code>: the FRITZ!Box sends it as <code>&lt;domain&gt;</code>. User name and password can be anything.</p>
-                            }
-                            else
-                            {
-                                <p>Internet, Permit Access, DynDNS, <em>custom provider</em>. Domain name, user name and password can be anything; the FRITZ!Box fills in <code>&lt;ipaddr&gt;</code> and <code>&lt;ip6addr&gt;</code>.</p>
-                            }
-                        </div>
-                    </details>
-
-                    <details class="mat-accordion__item" name="pushdocs">
-                        <summary>UniFi (UDM, UGW)<icon name="chevron-down" /></summary>
-                        <div class="mat-accordion__body mat-stack mat-stack--sm">
-                            <p>Settings, Internet, <em>your WAN</em>, Dynamic DNS, <strong>Create New</strong>:</p>
-                            <dl class="mat-kv">
-                                <dt>Service</dt><dd class="mat-mono">custom</dd>
-                                <dt>Hostname</dt><dd>@if (isDyn) { <span><code>&lt;name&gt;.@baseFqdn</code>, it becomes the record</span> } else { <span>any FQDN, only a label, for example <code>wan.example.com</code></span> }</dd>
-                                <dt>Username</dt><dd class="mat-mono">matddns</dd>
-                                <dt>Password</dt><dd class="mat-mono">@token</dd>
-                                <dt>Server</dt><dd class="mat-mono">@unifiServer</dd>
-                            </dl>
-                            @if (isDyn)
-                            {
-                                <p><strong>Dynamic:</strong> set <strong>Hostname</strong> to <code>&lt;name&gt;.@baseFqdn</code>; <code>%h</code> sends it as the record to create or update.</p>
-                            }
-                            <p><strong>Server: no <code>http://</code> or <code>https://</code></strong>, only the host. Otherwise UniFi's client tries to resolve the scheme as a hostname and never sends. Enter the token as <strong>Password</strong>; <code>%p</code> copies it into the URL and <code>%i</code> becomes the WAN IPv4 (both are placeholders that UniFi keeps). It connects over HTTPS.</p>
-                            <p><strong>IPv4 only:</strong> UniFi has no IPv6 placeholder, so one entry tracks the WAN IPv4. For dual stack use the FRITZ!Box method (separate <code>&lt;ip6addr&gt;</code>).</p>
-                            <p><strong>Same network:</strong> if the DDNS host of the UDM resolves to its own public IP, the request loops back to the UDM (NAT hairpin). Add a local DNS record so that <code>@host</code> resolves to the internal address of this server.</p>
-                        </div>
-                    </details>
-                </div>
-            </div>
-            <div class="mat-dialog__foot">
-                <div class="mat-btn-row mat-btn-row--plain">
-                    <button type="button" class="mat-btn mat-btn--primary" data-dialog-close>Close</button>
-                </div>
-            </div>
-        </div>
-    </dialog>
 }

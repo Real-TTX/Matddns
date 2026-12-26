@@ -48,12 +48,24 @@ public class DynDnsClient
             using var resp = await client.GetAsync(url, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             var ok = resp.IsSuccessStatusCode && !IsDynDnsFailure(body);
-            return (ok, Shorten(body.Trim()));
+            // a refusal without a word, or with a web page, is told by its status: "HTTP 502 Bad Gateway"
+            return (ok, !ok && SaysNothing(body) ? Status(resp) : Shorten(body.Trim()));
         }
         catch (Exception ex)
         {
             return (false, ex.Message);
         }
+    }
+
+    private static bool SaysNothing(string body)
+        => string.IsNullOrWhiteSpace(body) || body.Contains("<html", StringComparison.OrdinalIgnoreCase) || body.TrimStart().StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase);
+
+    // HTTP/2 sends no reason phrase: then the usual one of the code
+    private static string Status(HttpResponseMessage resp)
+    {
+        var code = (int)resp.StatusCode;
+        var phrase = string.IsNullOrEmpty(resp.ReasonPhrase) ? Microsoft.AspNetCore.WebUtilities.ReasonPhrases.GetReasonPhrase(code) : resp.ReasonPhrase;
+        return $"HTTP {code} {phrase}".TrimEnd();
     }
 
     // dyndns2 reports its status as the first whitespace-delimited token (e.g. "good 1.2.3.4", "badauth", "911").

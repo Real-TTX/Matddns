@@ -7,6 +7,12 @@
     var list = Model.List;
 }
 
+@if (list.Toolbar.Total == 0)
+{
+    <partial name="_FirstItem" model="FirstItem.DomainGroup" />
+    return;
+}
+
 <div class="mat-list">
     <partial name="_Toolbar" model="list.Toolbar" />
 
@@ -14,17 +20,9 @@
     {
         <div class="mat-empty">
             <span class="mat-empty__icon"><icon name="globe" /></span>
-            @if (list.Toolbar.Total == 0)
-            {
-                <div class="mat-empty__title">No domain groups yet</div>
-                <a class="mat-btn mat-btn--primary" href="/Domains/Edit"><icon name="plus" /><span>Create the first group</span></a>
-            }
-            else
-            {
-                <div class="mat-empty__title">Nothing matches</div>
-                <p>No group matches. Change the search or the filter.</p>
-                <a class="mat-btn mat-btn--secondary" href="/Domains">Reset the tools</a>
-            }
+            <div class="mat-empty__title">Nothing matches</div>
+            <p>No group matches. Change the search or the filter.</p>
+            <a class="mat-btn mat-btn--secondary" href="/Domains">Reset the tools</a>
         </div>
     }
     else
@@ -33,45 +31,50 @@
             <table class="mat-table">
                 <caption class="mat-sr-only">Domain groups and their records</caption>
                 <thead>
-                    <tr><th scope="col">Name</th><th scope="col" class="mat-hide-sm">Provider</th><th scope="col">Record</th><th scope="col">Type</th><th scope="col"><span class="mat-sr-only">Actions</span></th></tr>
+                    <tr><th scope="col">Name</th><th scope="col" class="mat-hide-sm">Provider</th><th scope="col">Record</th><th scope="col">Address</th><th scope="col">Status</th></tr>
                 </thead>
                 <tbody>
                 @foreach (var g in list.Items)
                 {
-                    var entries = g.Entries.ToList();
-                    var dynForZone = Model.DynamicRules.Where(r => r.DomainGroupId == g.Id).ToList();
-                    var childCount = entries.Count + dynForZone.Count;
+                    var dynamicRules = Model.DynamicRules.Where(v => v.Rule.DomainGroupId == g.Id).ToList();
+                    var childCount = g.Entries.Count + dynamicRules.Count;
+                    var child = 0;
                     <tr class="md-parent @(childCount > 0 ? "has-children" : "")">
                         <td data-label="Name" class="mat-table__primary"><div class="mat-table__name"><a href="/Domains/Edit?id=@g.Id">@g.Name</a><partial name="_ManagedBadge" model="g.ManagedBy" /></div></td>
-                        <td data-label="Provider" class="mat-hide-sm"><span class="mat-tag">@Labels.Domain(g.Kind)</span> @if (dynForZone.Count > 0) { <span class="mat-tag">dynamic</span> }</td>
-                        <td data-label="Records" class="mat-muted">@entries.Count record@(entries.Count == 1 ? "" : "s")</td>
-                        <td data-label="Type"></td>
-                        <td class="mat-table__cell-actions">
-                            <div class="mat-table__actions">
-                                <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" href="/Domains/Edit?id=@g.Id" aria-label="Edit @g.Name" data-tip="Edit"><icon name="edit" /></a>
-                            </div>
-                        </td>
+                        <td data-label="Provider" class="mat-hide-sm"><span class="mat-tag">@Labels.Provider(g)</span></td>
+                        <td data-label="Records" class="mat-muted">@g.Entries.Count record@(g.Entries.Count == 1 ? "" : "s")</td>
+                        <td data-label="Address"></td>
+                        <td data-label="Status"></td>
                     </tr>
-                    @for (var i = 0; i < entries.Count; i++)
+                    @foreach (var e in g.Entries)
                     {
-                        var e = entries[i];
-                        <tr class="md-child @(i == childCount - 1 ? "is-last" : "")">
+                        var rule = Model.RuleOf[e.Id].FirstOrDefault();
+                        <tr class="md-child @(++child == childCount ? "is-last" : "")">
                             <td data-label="Group"></td>
                             <td data-label="Provider" class="mat-hide-sm"></td>
-                            <td data-label="Record" class="mat-mono"><span class="md-child__name">@e.Hostname</span></td>
-                            <td data-label="Type"><span class="mat-tag">@e.Type</span></td>
-                            <td></td>
+                            <td data-label="Record"><span class="md-child__name"><a class="mat-mono mat-text-break" href="/Domains/Record?group=@g.Id&amp;entry=@e.Id">@e.Hostname</a> <span class="mat-tag">@e.Type</span></span></td>
+                            <td data-label="Address" class="mat-mono mat-text-break md-child__address @(rule?.Address == null ? "mat-hide-sm" : "")">@(rule?.Address ?? "–")</td>
+                            <td data-label="Status">
+                                @if (rule == null) { <span class="mat-pill">No rule</span> }
+                                else
+                                {
+                                    <span class="@Ui.Pill(rule.State)">@rule.StateText</span>
+                                    @if (rule.Reason != null) { <div class="mat-small mat-muted">@rule.Reason</div> }
+                                }
+                            </td>
                         </tr>
                     }
-                    @for (var j = 0; j < dynForZone.Count; j++)
+                    @foreach (var rule in dynamicRules)
                     {
-                        var dr = dynForZone[j];
-                        <tr class="md-child @(entries.Count + j == childCount - 1 ? "is-last" : "")">
+                        <tr class="md-child @(++child == childCount ? "is-last" : "")">
                             <td data-label="Group"></td>
                             <td data-label="Provider" class="mat-hide-sm"></td>
-                            <td data-label="Record" class="mat-mono"><span class="md-child__name">*.@dr.DynamicBaseFqdn</span></td>
-                            <td data-label="Type"><span class="mat-tag">dynamic</span></td>
-                            <td></td>
+                            <td data-label="Record"><span class="md-child__name"><a class="mat-mono mat-text-break" href="@rule.Href">@rule.Name</a> <span class="mat-tag">dynamic</span></span></td>
+                            <td data-label="Address" class="mat-hide-sm">–</td>
+                            <td data-label="Status">
+                                <span class="@Ui.Pill(rule.State)">@rule.StateText</span>
+                                @if (rule.Reason != null) { <div class="mat-small mat-muted">@rule.Reason</div> }
+                            </td>
                         </tr>
                     }
                 }

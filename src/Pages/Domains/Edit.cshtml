@@ -2,141 +2,177 @@
 @model Matddns.Pages.Domains.EditModel
 @{
     var g = Model.Group;
+    var f = Model.Form;
     var isNew = Model.IsNew;
+    var kind = f.Kind;
     ViewData["Title"] = isNew ? "New domain group" : g!.Name;
     ViewData["ManagedBy"] = g?.ManagedBy;
     ViewData["Crumbs"] = Crumbs.Of(("Domains", "/Domains"), (isNew ? "New domain group" : g!.Name, null));
     ViewData["ActiveHref"] = "/Domains";
-    var kind = g?.Kind ?? DomainKind.DynDns;
-    var zoneBased = kind is DomainKind.Netcup or DomainKind.NetcupCloud or DomainKind.Cloudflare or DomainKind.Hetzner or DomainKind.GoDaddy;   // record-name + zone, like Netcup
     var keep = isNew ? "" : "Leave empty to keep the current one";
+    var preset = DynDnsPresets.Of(f.DynUrl);
+
+    // A new group has the fields of every provider in the form and shows those of the chosen one (data-show-if); a saved one has only its own.
+    bool Has(DomainKind k) => isNew || kind == k;
+    DomainKind[] withApi = [DomainKind.NetcupCloud, DomainKind.Cloudflare, DomainKind.Hetzner, DomainKind.GoDaddy, DomainKind.Matddns, DomainKind.Netcup];
 }
 
-<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" class="mat-form" novalidate>
+<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" asp-route-id="@g?.Id" class="mat-form" novalidate>
     @if (!isNew) { <input type="hidden" name="Id" value="@g!.Id" /> }
     <partial name="_ValidationSummary" />
 
     <div class="mat-card">
         <div class="mat-card__body mat-stack">
             <div class="mat-form__grid">
-                <mat-field label="Name" for-id="Name" required="true" full="true">
-                    <input type="text" id="Name" name="Name" value="@(g?.Name ?? "")" class="mat-input" required placeholder="e.g. Netcup main account" data-msg-required="Please enter a name." />
-                </mat-field>
-
                 @if (isNew)
                 {
-                    <mat-field label="Type" for-id="kindSelect" full="true">
-                        <select name="Kind" id="kindSelect" class="mat-select">
-                            @foreach (var k in Enum.GetValues<DomainKind>())
+                    <mat-field label="Provider" for-id="Kind" required="true">
+                        <select name="Kind" id="Kind" class="mat-select" required data-url-preset="#DynUrl" data-msg-required="Please select a provider.">
+                            <option value="">Select a provider</option>
+                            <optgroup label="With an API">
+                                @foreach (var k in withApi)
+                                {
+                                    <option value="@k" selected="@(k == kind)">@Labels.Domain(k)</option>
+                                }
+                            </optgroup>
+                            <optgroup label="DynDNS">
+                                @foreach (var p in DynDnsPresets.All)
+                                {
+                                    <option value="@DomainKind.DynDns" data-url="@p.Url" selected="@(kind == DomainKind.DynDns && p == preset)">@p.Label</option>
+                                }
+                                <option value="@DomainKind.DynDns" data-url="" selected="@(kind == DomainKind.DynDns && preset == null)">Other (update URL)</option>
+                            </optgroup>
+                        </select>
+                    </mat-field>
+                }
+                else if (kind == DomainKind.DynDns)
+                {
+                    <mat-field label="Provider" for-id="Preset">
+                        <select id="Preset" class="mat-select" data-url-preset="#DynUrl">
+                            @foreach (var p in DynDnsPresets.All)
                             {
-                                <option value="@k">@Labels.Domain(k)</option>
+                                <option value="@p.Key" data-url="@p.Url" selected="@(p == preset)">@p.Label</option>
                             }
+                            <option value="" selected="@(preset == null)">Other (update URL)</option>
                         </select>
                     </mat-field>
                 }
                 else
                 {
-                    <mat-field label="Type" for-id="kindFixed" full="true">
-                        <input type="text" id="kindFixed" value="@Labels.Domain(kind)" class="mat-input mat-input--plain" readonly />
+                    <mat-field label="Provider" for-id="kindFixed">
+                        <input type="text" id="kindFixed" value="@Labels.Provider(g!)" class="mat-input mat-input--plain" readonly />
                     </mat-field>
                 }
-            </div>
-
-            @* The type-specific fields: all are in the form, only the block of the chosen type is shown (data-show-if). *@
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="DynDns" hidden="@(kind != DomainKind.DynDns)">
-                <mat-field label="Provider preset" for-id="dynProvider" full="true">
-                    <select id="dynProvider" class="mat-select" data-url-preset="#dynUrlInput">
-                        <option value="">Custom / manual</option>
-                        @foreach (var p in DynDnsPresets.All)
-                        {
-                            <option value="@p.Key" data-url="@p.Url">@p.Label</option>
-                        }
-                    </select>
-                </mat-field>
-                <mat-field label="Update URL" for-id="dynUrlInput" full="true">
-                    <input type="text" id="dynUrlInput" name="DynUrl" value="@(g?.DynDns?.UpdateUrl ?? "")" class="mat-input mat-mono" placeholder="https://example.org/nic/update?hostname={hostname}&myip={ipv4}&myipv6={ipv6}" autocapitalize="none" spellcheck="false" />
-                </mat-field>
-                <mat-field label="Username" for-id="DynUser">
-                    <input type="text" id="DynUser" name="DynUser" value="@(g?.DynDns?.Username ?? "")" class="mat-input" autocomplete="off" autocapitalize="none" />
-                </mat-field>
-                <mat-field label="Password or token" for-id="DynPass">
-                    <input type="password" id="DynPass" name="DynPass" class="mat-input" placeholder="@keep" autocomplete="new-password" />
+                <mat-field label="Name" for-id="Name" required="true">
+                    <input type="text" id="Name" name="Name" value="@f.Name" class="mat-input" required placeholder="My domains" data-msg-required="Please enter a name." />
                 </mat-field>
             </div>
 
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="NetcupCloud" hidden="@(kind != DomainKind.NetcupCloud)">
-                <mat-field label="API key" for-id="NcloudKey" full="true">
-                    <input type="password" id="NcloudKey" name="NcloudKey" class="mat-input" placeholder="@(isNew ? "CloudDNS API key (not the legacy one)" : keep)" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="NcloudAllowDynamic" name="NcloudAllowDynamic" value="true" checked="@(g?.NetcupCloud?.AllowDynamic == true)" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+            @if (Has(DomainKind.DynDns))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="DynDns" hidden="@(kind != DomainKind.DynDns)">
+                    <mat-field label="Update URL" for-id="DynUrl" full="true" required="true">
+                        <input type="text" id="DynUrl" name="DynUrl" value="@f.DynUrl" class="mat-input mat-mono" required placeholder="https://example.org/nic/update?hostname={hostname}&myip={ipv4}&myipv6={ipv6}" inputmode="url" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the update URL." />
+                    </mat-field>
+                    <mat-field label="Username" for-id="DynUser">
+                        <input type="text" id="DynUser" name="DynUser" value="@f.DynUser" class="mat-input" autocomplete="off" autocapitalize="none" />
+                    </mat-field>
+                    <mat-field label="Password or token" for-id="DynPass">
+                        <input type="password" id="DynPass" name="DynPass" class="mat-input" placeholder="@keep" autocomplete="new-password" />
+                    </mat-field>
                 </div>
-            </div>
+            }
 
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Netcup" hidden="@(kind != DomainKind.Netcup)">
-                <mat-field label="Customer number" for-id="NcCustomer">
-                    <input type="text" id="NcCustomer" name="NcCustomer" value="@(g?.Netcup?.CustomerNumber ?? "")" class="mat-input mat-mono" inputmode="numeric" />
-                </mat-field>
-                <mat-field label="API key" for-id="NcKey">
-                    <input type="password" id="NcKey" name="NcKey" class="mat-input" placeholder="@keep" autocomplete="new-password" />
-                </mat-field>
-                <mat-field label="API password" for-id="NcPass" full="true">
-                    <input type="password" id="NcPass" name="NcPass" class="mat-input" placeholder="@keep" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="NcAllowDynamic" name="NcAllowDynamic" value="true" checked="@(g?.Netcup?.AllowDynamic == true)" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+            @if (Has(DomainKind.NetcupCloud))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="NetcupCloud" hidden="@(kind != DomainKind.NetcupCloud)">
+                    <mat-field label="API key" for-id="NcloudKey" full="true" required="@isNew">
+                        <input type="password" id="NcloudKey" name="NcloudKey" class="mat-input" required="@isNew" placeholder="@(isNew ? "CloudDNS API key (not the legacy one)" : keep)" autocomplete="new-password" data-msg-required="Please enter the API key." />
+                    </mat-field>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check"><input type="checkbox" id="NcloudAllowDynamic" name="NcloudAllowDynamic" value="true" checked="@f.NcloudAllowDynamic" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+                    </div>
                 </div>
-            </div>
+            }
 
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Cloudflare" hidden="@(kind != DomainKind.Cloudflare)">
-                <mat-field label="API token" for-id="CfToken" full="true">
-                    <input type="password" id="CfToken" name="CfToken" class="mat-input" placeholder="@(isNew ? "Cloudflare API token (Zone.DNS edit)" : keep)" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="CfAllowDynamic" name="CfAllowDynamic" value="true" checked="@(g?.Cloudflare?.AllowDynamic == true)" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+            @if (Has(DomainKind.Netcup))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Netcup" hidden="@(kind != DomainKind.Netcup)">
+                    <mat-field label="Customer number" for-id="NcCustomer" required="true">
+                        <input type="text" id="NcCustomer" name="NcCustomer" value="@f.NcCustomer" class="mat-input mat-mono" required inputmode="numeric" data-msg-required="Please enter the customer number." />
+                    </mat-field>
+                    <mat-field label="API key" for-id="NcKey" required="@isNew">
+                        <input type="password" id="NcKey" name="NcKey" class="mat-input" required="@isNew" placeholder="@keep" autocomplete="new-password" data-msg-required="Please enter the API key." />
+                    </mat-field>
+                    <mat-field label="API password" for-id="NcPass" full="true" required="@isNew">
+                        <input type="password" id="NcPass" name="NcPass" class="mat-input" required="@isNew" placeholder="@keep" autocomplete="new-password" data-msg-required="Please enter the API password." />
+                    </mat-field>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check"><input type="checkbox" id="NcAllowDynamic" name="NcAllowDynamic" value="true" checked="@f.NcAllowDynamic" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+                    </div>
                 </div>
-            </div>
+            }
 
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Hetzner" hidden="@(kind != DomainKind.Hetzner)">
-                <mat-field label="API token" for-id="HzToken" full="true">
-                    <input type="password" id="HzToken" name="HzToken" class="mat-input" placeholder="@(isNew ? "Cloud API token (read & write)" : keep)" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="HzAllowDynamic" name="HzAllowDynamic" value="true" checked="@(g?.Hetzner?.AllowDynamic == true)" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+            @if (Has(DomainKind.Cloudflare))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Cloudflare" hidden="@(kind != DomainKind.Cloudflare)">
+                    <mat-field label="API token" for-id="CfToken" full="true" required="@isNew">
+                        <input type="password" id="CfToken" name="CfToken" class="mat-input" required="@isNew" placeholder="@(isNew ? "Cloudflare API token (Zone.DNS edit)" : keep)" autocomplete="new-password" data-msg-required="Please enter the API token." />
+                    </mat-field>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check"><input type="checkbox" id="CfAllowDynamic" name="CfAllowDynamic" value="true" checked="@f.CfAllowDynamic" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+                    </div>
                 </div>
-            </div>
+            }
 
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="Matddns" hidden="@(kind != DomainKind.Matddns)">
-                <mat-field label="Peer base URL" for-id="MdUrl" full="true">
-                    <input type="url" id="MdUrl" name="MdUrl" value="@(g?.Matddns?.BaseUrl ?? "")" class="mat-input" placeholder="https://dyndns.example.com" autocapitalize="none" spellcheck="false" data-msg-type="Please enter an address like https://dyndns.example.com." />
-                </mat-field>
-                <mat-field label="Token" for-id="MdToken" full="true">
-                    <input type="password" id="MdToken" name="MdToken" class="mat-input" placeholder="@(isNew ? "A DynDNS Server token on the peer" : keep)" autocomplete="new-password" />
-                </mat-field>
-            </div>
-
-            <div class="mat-form__grid" data-show-if="#kindSelect" data-show-value="GoDaddy" hidden="@(kind != DomainKind.GoDaddy)">
-                <mat-field label="API key" for-id="GdKey">
-                    <input type="password" id="GdKey" name="GdKey" class="mat-input" placeholder="@keep" autocomplete="new-password" />
-                </mat-field>
-                <mat-field label="API secret" for-id="GdSecret">
-                    <input type="password" id="GdSecret" name="GdSecret" class="mat-input" placeholder="@keep" autocomplete="new-password" />
-                </mat-field>
-                <div class="mat-field mat-field--full">
-                    <label class="mat-check"><input type="checkbox" id="GdAllowDynamic" name="GdAllowDynamic" value="true" checked="@(g?.GoDaddy?.AllowDynamic == true)" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+            @if (Has(DomainKind.Hetzner))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Hetzner" hidden="@(kind != DomainKind.Hetzner)">
+                    <mat-field label="API token" for-id="HzToken" full="true" required="@isNew">
+                        <input type="password" id="HzToken" name="HzToken" class="mat-input" required="@isNew" placeholder="@(isNew ? "Cloud API token (read & write)" : keep)" autocomplete="new-password" data-msg-required="Please enter the API token." />
+                    </mat-field>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check"><input type="checkbox" id="HzAllowDynamic" name="HzAllowDynamic" value="true" checked="@f.HzAllowDynamic" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+                    </div>
                 </div>
-            </div>
+            }
+
+            @if (Has(DomainKind.Matddns))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="Matddns" hidden="@(kind != DomainKind.Matddns)">
+                    <mat-field label="Address" for-id="MdUrl" full="true" required="true">
+                        <input type="url" id="MdUrl" name="MdUrl" value="@f.MdUrl" class="mat-input mat-mono" required placeholder="https://dyndns.example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the address of the other Matddns." data-msg-type="Please enter an address like https://dyndns.example.com." />
+                    </mat-field>
+                    <mat-field label="Token" for-id="MdToken" full="true" required="@isNew">
+                        <input type="password" id="MdToken" name="MdToken" class="mat-input" required="@isNew" placeholder="@(isNew ? "Token of a DynDNS Server source there" : keep)" autocomplete="new-password" data-msg-required="Please enter the token." />
+                    </mat-field>
+                </div>
+            }
+
+            @if (Has(DomainKind.GoDaddy))
+            {
+                <div class="mat-form__grid" data-show-if="#Kind" data-show-value="GoDaddy" hidden="@(kind != DomainKind.GoDaddy)">
+                    <mat-field label="API key" for-id="GdKey" required="@isNew">
+                        <input type="password" id="GdKey" name="GdKey" class="mat-input" required="@isNew" placeholder="@keep" autocomplete="new-password" data-msg-required="Please enter the API key." />
+                    </mat-field>
+                    <mat-field label="API secret" for-id="GdSecret" required="@isNew">
+                        <input type="password" id="GdSecret" name="GdSecret" class="mat-input" required="@isNew" placeholder="@keep" autocomplete="new-password" data-msg-required="Please enter the API secret." />
+                    </mat-field>
+                    <div class="mat-field mat-field--full">
+                        <label class="mat-check"><input type="checkbox" id="GdAllowDynamic" name="GdAllowDynamic" value="true" checked="@f.GdAllowDynamic" /><span class="mat-check__text">Allow dynamic records (create them on demand)</span></label>
+                    </div>
+                </div>
+            }
         </div>
     </div>
 
     <div class="mat-btn-row">
-        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>@(isNew ? "Create" : "Save")</span></button>
+        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
         <a class="mat-btn mat-btn--secondary" href="/Domains"><icon name="back" /><span>Back</span></a>
         @if (!isNew)
         {
             <span class="mat-btn-row__spacer"></span>
-            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" name="Id" value="@g!.Id" data-confirm="Delete the group @g.Name with its records and the rules that use them?" data-confirm-ok="Delete group"><icon name="trash" /><span>Delete</span></button>
+            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" formnovalidate data-confirm="Delete the group @g!.Name with its records and the rules that use them?" data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
         }
     </div>
 </form>
@@ -145,87 +181,45 @@
 {
     <section class="mat-section">
         <div class="mat-section__head"><h2>Records</h2></div>
-        <div class="mat-table-wrap">
-            <table class="mat-table">
-                <caption class="mat-sr-only">Records of @g!.Name</caption>
-                <thead>
-                    <tr>
-                        @if (zoneBased)
-                        {
-                            <th scope="col">Record</th>
-                            <th scope="col" class="mat-hide-sm">Zone</th>
-                        }
-                        <th scope="col">Full name</th>
-                        <th scope="col">Type</th>
-                        <th scope="col"><span class="mat-sr-only">Actions</span></th>
-                    </tr>
-                </thead>
-                <tbody>
-                @foreach (var e in g.Entries)
-                {
-                    <tr>
-                        @if (zoneBased)
-                        {
-                            <td data-label="Record" class="mat-mono">@(string.IsNullOrEmpty(e.RecordName) ? "@" : e.RecordName)</td>
-                            <td data-label="Zone" class="mat-hide-sm mat-mono">@(e.Domain ?? "–")</td>
-                        }
-                        <td data-label="Full name" class="mat-mono">@e.Hostname</td>
-                        <td data-label="Type"><span class="mat-tag">@e.Type</span></td>
-                        <td class="mat-table__cell-actions">
-                            <div class="mat-table__actions">
-                                <form method="post" asp-page-handler="DeleteEntry" data-confirm="Remove the record @e.Hostname (@e.Type) and the rules that use it?" data-confirm-ok="Remove" data-confirm-danger>
-                                    <input type="hidden" name="Id" value="@g.Id" />
-                                    <input type="hidden" name="EntryId" value="@e.Id" />
-                                    <button type="submit" class="mat-btn mat-btn--danger mat-btn--icon mat-btn--sm" aria-label="Remove @e.Hostname (@e.Type)" data-tip="Remove"><icon name="trash" /></button>
-                                </form>
-                            </div>
-                        </td>
-                    </tr>
-                }
-                @if (g.Entries.Count == 0)
-                {
-                    <tr><td colspan="@(zoneBased ? 5 : 3)" class="mat-muted">No records yet.</td></tr>
-                }
-                </tbody>
-            </table>
+        @if (Model.Records.Count == 0)
+        {
+            <div class="mat-empty mat-empty--framed">
+                <span class="mat-empty__icon"><icon name="globe" /></span>
+                <div class="mat-empty__title">No records yet</div>
+            </div>
+        }
+        else
+        {
+            <div class="mat-table-wrap">
+                <table class="mat-table">
+                    <caption class="mat-sr-only">Records of @g!.Name</caption>
+                    <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">Status</th></tr></thead>
+                    <tbody>
+                    @foreach (var (e, rule) in Model.Records)
+                    {
+                        <tr>
+                            <td data-label="Name" class="mat-table__primary"><div class="mat-table__name"><a href="/Domains/Record?group=@g.Id&amp;entry=@e.Id">@e.Hostname</a> <span class="mat-tag">@e.Type</span></div></td>
+                            <td data-label="Address" class="mat-mono mat-text-break">@(rule?.Address ?? "–")</td>
+                            <td data-label="Status">
+                                @if (rule == null)
+                                {
+                                    <span class="mat-pill">No rule</span>
+                                    <a href="/Rules/Edit?record=@g.Id:@e.Id" aria-label="New rule for @e.Display">New rule</a>
+                                }
+                                else
+                                {
+                                    <span class="@Ui.Pill(rule.State)">@rule.StateText</span>
+                                    @if (rule.Reason != null) { <div class="mat-small mat-muted">@rule.Reason</div> }
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <div class="mat-actions">
+            <a class="mat-btn mat-btn--secondary" href="/Domains/Record?group=@g!.Id"><icon name="plus" /><span>New record</span></a>
         </div>
-    </section>
-
-    <section class="mat-section">
-        <div class="mat-section__head"><h2>Add a record</h2></div>
-        <form method="post" asp-page-handler="AddEntry" class="mat-form" novalidate>
-            <input type="hidden" name="Id" value="@g.Id" />
-            <div class="mat-card">
-                <div class="mat-card__body">
-                    <div class="mat-form__grid">
-                        @if (zoneBased)
-                        {
-                            <mat-field label="Record or subdomain" for-id="RecordName">
-                                <input type="text" id="RecordName" name="RecordName" class="mat-input mat-mono" placeholder="@@, www or home1" autocapitalize="none" spellcheck="false" />
-                            </mat-field>
-                            <mat-field label="Domain or zone" for-id="DomainZone" required="true">
-                                <input type="text" id="DomainZone" name="DomainZone" class="mat-input mat-mono" required placeholder="example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the zone, for example example.com." />
-                            </mat-field>
-                        }
-                        else
-                        {
-                            <mat-field label="Hostname (FQDN)" for-id="Hostname" required="true" full="true">
-                                <input type="text" id="Hostname" name="Hostname" class="mat-input mat-mono" required placeholder="home1.example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the full hostname." />
-                            </mat-field>
-                        }
-                        <mat-field label="Type" for-id="Type">
-                            <select id="Type" name="Type" class="mat-select">
-                                <option value="A">A</option>
-                                <option value="AAAA">AAAA</option>
-                                @if (zoneBased) { <option value="CNAME">CNAME</option> }
-                            </select>
-                        </mat-field>
-                    </div>
-                </div>
-            </div>
-            <div class="mat-actions">
-                <button type="submit" class="mat-btn mat-btn--primary"><icon name="plus" /><span>Add record</span></button>
-            </div>
-        </form>
     </section>
 }

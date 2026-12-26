@@ -80,7 +80,7 @@ public class SystemModel : PageModel
         var open = Region.Enabled && _geo.IsAvailable;
         Database = (_geo.FilePath, _geo.External, open, open ? _geo.BuildDate : null, open ? _geo.DatabaseType : null, Region.Enabled ? _geo.Error : null);
         var address = HttpContext.Connection.RemoteIpAddress;
-        Caller = (address?.ToString(), Region.Enabled && Region.Countries.Count > 0 ? _guard.Check(address, Region) : null);
+        Caller = ((address is { IsIPv4MappedToIPv6: true } ? address.MapToIPv4() : address)?.ToString(), Region.Enabled && Region.Countries.Count > 0 ? _guard.Check(address, Region) : null);
         Blocked = _guard.Blocked();
     }
 
@@ -95,7 +95,7 @@ public class SystemModel : PageModel
     {
         var problems = _settings.Change(new GeneralSettingsChange(TimeZone: TimeZone ?? "", AnonymousDashboard: AnonymousDashboard), Who);
         if (problems.Count > 0) Error = string.Join(" ", problems.Values);
-        else Notice = "Saved.";
+        else Notice = "Settings saved.";
         return RedirectToPage();
     }
 
@@ -103,7 +103,7 @@ public class SystemModel : PageModel
     {
         var problems = _settings.Change(new GeneralSettingsChange(MinLogLevel, LogRetentionDays, null, null, LogEnabled, LiveLogEnabled, HistoryEnabled), Who);
         if (problems.Count > 0) Error = string.Join(" ", problems.Values);
-        else Notice = "Saved.";
+        else Notice = "Log settings saved.";
         return RedirectToPage(new { tab = "log" });
     }
 
@@ -127,7 +127,7 @@ public class SystemModel : PageModel
     {
         var problems = _settings.ChangeRegionBlock(new RegionBlockChange(Enabled, Mode, Countries, Updates, Pages, Apis), Who, HttpContext.Connection.RemoteIpAddress, _guard.Check);
         if (problems.Count > 0) Error = string.Join(" ", problems.Values);
-        else Notice = Enabled && !_geo.External && !_geo.IsAvailable ? "Saved. The country database is downloaded now." : "Saved.";
+        else Notice = Enabled && !_geo.External && !_geo.IsAvailable ? "Region block saved. The country database is downloaded now." : "Region block saved.";
         return RedirectToPage(new { tab = "region" });
     }
 
@@ -170,7 +170,7 @@ public class SystemModel : PageModel
         {
             var r = _config.Import(json);
             _log.Log(Services.LogLevel.Info, "settings", $"configuration imported by {Who}: {r.Sources} sources, {r.Domains} domain groups, {r.Rules} rules");
-            Notice = $"Imported {r.Sources} sources, {r.Domains} domain groups and {r.Rules} rules.";
+            Notice = $"Restored {r.Sources} sources, {r.Domains} domain groups and {r.Rules} rules.";
         }
         catch (FormatException ex) { Error = ex.Message; }
         return RedirectToPage(new { tab = "backup" });
@@ -179,7 +179,7 @@ public class SystemModel : PageModel
     public IActionResult OnPostNotifications(NotificationForm form)
     {
         if (SaveNotifications(form) is { } problem) Error = problem;
-        else Notice = "Saved.";
+        else Notice = "Notifications saved.";
         return RedirectToPage(new { tab = "notifications" });
     }
 
@@ -190,8 +190,8 @@ public class SystemModel : PageModel
 
         var failed = await _notify.SendAsync(new Notification(NotificationKind.Test, "test message",
             $"This is a test of the notifications of Matddns, sent by {Who}."), ct);
-        if (failed.Count > 0) Error = "Saved, but the test failed. " + string.Join(" ", failed);
-        else Notice = "Saved. The test message was sent.";
+        if (failed.Count > 0) Error = "Notifications saved, but the test failed. " + string.Join(" ", failed);
+        else Notice = "Notifications saved. The test message was sent.";
         return RedirectToPage(new { tab = "notifications" });
     }
 

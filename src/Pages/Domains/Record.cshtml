@@ -1,0 +1,68 @@
+@page
+@model Matddns.Pages.Domains.RecordModel
+@{
+    var g = Model.Group;
+    var e = Model.Entry;
+    var f = Model.Form;
+    var title = e?.Display ?? "New record";
+    ViewData["Title"] = title;
+    ViewData["ManagedBy"] = g.ManagedBy;
+    ViewData["Crumbs"] = Crumbs.Of(("Domains", "/Domains"), (g.Name, $"/Domains/Edit?id={g.Id}"), (title, null));
+    ViewData["ActiveHref"] = "/Domains";
+}
+
+@if (Model.Rule is { } rule) { <partial name="_RuleState" model="rule" /> }
+else if (e != null)
+{
+    <div class="md-state">
+        <span class="mat-pill">No rule</span>
+        <a class="mat-btn mat-btn--secondary mat-btn--sm" href="/Rules/Edit?record=@g.Id:@e.Id"><icon name="plus" /><span>New rule</span></a>
+    </div>
+}
+
+<form method="post" asp-page-handler="Save" asp-route-group="@g.Id" asp-route-entry="@e?.Id" class="mat-form" novalidate>
+    <partial name="_ValidationSummary" />
+
+    <div class="mat-card">
+        <div class="mat-card__body">
+            <div class="mat-form__grid">
+                @if (g.IsZoneBased)
+                {
+                    <mat-field label="Name" for-id="RecordName" hint="@("@ = the zone itself")">
+                        <input type="text" id="RecordName" name="RecordName" value="@f.RecordName" class="mat-input mat-mono" placeholder="home" autocapitalize="none" spellcheck="false" />
+                    </mat-field>
+                    <mat-field label="Zone" for-id="DomainZone" required="true">
+                        <input type="text" id="DomainZone" name="DomainZone" value="@f.DomainZone" class="mat-input mat-mono" required placeholder="example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the zone, for example example.com." />
+                    </mat-field>
+                }
+                else
+                {
+                    <mat-field label="Name" for-id="Hostname" required="true">
+                        <input type="text" id="Hostname" name="Hostname" value="@f.Hostname" class="mat-input mat-mono" required placeholder="home.example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the full name, for example home.example.com." />
+                    </mat-field>
+                }
+                <mat-field label="Type" for-id="Type">
+                    <select id="Type" name="Type" class="mat-select">
+                        <option value="A" selected="@(f.Type == DnsRecordType.A)">A (IPv4)</option>
+                        <option value="AAAA" selected="@(f.Type == DnsRecordType.AAAA)">AAAA (IPv6)</option>
+                        @if (g.IsZoneBased) { <option value="CNAME" selected="@(f.Type == DnsRecordType.CNAME)">CNAME (another name)</option> }
+                    </select>
+                </mat-field>
+            </div>
+        </div>
+    </div>
+
+    <div class="mat-btn-row">
+        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
+        @if (e == null)
+        {
+            <button type="submit" class="mat-btn mat-btn--secondary" name="next" value="true"><icon name="plus" /><span>Save and next</span></button>
+        }
+        <a class="mat-btn mat-btn--secondary" href="/Domains/Edit?id=@g.Id"><icon name="back" /><span>Back</span></a>
+        @if (e != null)
+        {
+            <span class="mat-btn-row__spacer"></span>
+            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" asp-route-group="@g.Id" asp-route-entry="@e.Id" formnovalidate data-confirm="Delete @e.Display@(Model.Rule != null ? " and the rule that uses it" : "")?" data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
+        }
+    </div>
+</form>

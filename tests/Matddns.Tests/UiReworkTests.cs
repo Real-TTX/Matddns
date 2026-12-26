@@ -36,7 +36,51 @@ public sealed class UiReworkTests(MatddnsFactory site) : IClassFixture<MatddnsFa
 
         Assert.Contains("Get started", html);
         Assert.Contains("href=\"/Sources/Edit\"", html);
-        Assert.Contains("No records yet", html);
+        Assert.DoesNotContain("href=\"/Rules/Edit\"", html);      // only the next step has a button
+        Assert.DoesNotContain("handler=RunNow", html);            // nothing to update yet
+        Assert.DoesNotContain("Records in sync", html);
+    }
+
+    [Fact]
+    public async Task The_set_up_goes_on_with_the_next_open_step()
+    {
+        site.Configure(c =>
+        {
+            c.Sources.Clear(); c.Domains.Clear(); c.Rules.Clear();
+            c.Sources.Add(new SourceGroup { Name = "Home", Kind = SourceKind.PublicIp });
+        });
+        var browser = await AdminAsync();
+        var html = await browser.GetStringAsync("/");
+        Assert.Contains("href=\"/Domains/Edit\"", html);
+        Assert.DoesNotContain("href=\"/Sources/Edit\"", html);
+
+        site.Configure(c => c.Domains.Add(new DomainGroup { Id = "empty", Name = "Example" }));
+        Assert.Contains("href=\"/Domains/Record?group=empty\"", await browser.GetStringAsync("/")); // the group is there, its record is missing
+
+        site.Configure(c => c.Domains[0].Entries.Add(new DomainEntry { Hostname = "a.example.com" }));
+        Assert.Contains("href=\"/Rules/Edit\"", await browser.GetStringAsync("/"));
+    }
+
+    /// <summary>An instance that only serves its sources to another Matddns has no rules: its sources and their errors stay on the first page.</summary>
+    [Fact]
+    public async Task Sources_without_a_rule_are_shown_below_the_set_up()
+    {
+        Sample.Seed(site, c =>
+        {
+            c.Rules.Clear();
+            c.Sources[0].Entries[0].LastError = "timeout";
+        });
+        var html = await (await AdminAsync()).GetStringAsync("/");
+
+        Assert.Contains("Get started", html);
+        Assert.Contains("Needs attention", html);
+        Assert.Contains("href=\"/Sources/Edit?id=home\"", html);
+        Assert.Contains("198.51.100.7", html);                // the public address
+        Assert.Contains("Recent IP changes", html);
+        Assert.Contains("?handler=RunNow", html);
+        Assert.Contains("data-live-state", html);
+        Assert.DoesNotContain("Records in sync", html);       // no figures and no list of something that is not there
+        Assert.DoesNotContain("No records yet", html);
     }
 
     [Fact]

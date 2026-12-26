@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+
 namespace Matddns.Services;
 
 /// <summary>Checks shared by the forms and the management API for the addresses Matddns calls and the names it writes.</summary>
@@ -12,6 +15,13 @@ public static class InputCheck
            && Uri.TryCreate(value.Trim(), UriKind.Absolute, out var u)
            && u.Scheme is "http" or "https"
            && !string.IsNullOrEmpty(u.Host);
+
+    /// <summary>
+    /// An address of <paramref name="family"/> written out in full: <see cref="IPAddress"/> alone would read "1.2.3" as 1.2.0.3 and "5" as 0.0.0.5.
+    /// </summary>
+    public static bool IsIp(string value, AddressFamily family)
+        => (family == AddressFamily.InterNetwork ? value.Count(ch => ch == '.') == 3 : value.Contains(':'))
+           && IPAddress.TryParse(value, out var ip) && ip.AddressFamily == family;
 
     /// <summary>A DNS name such as <c>home.example.com</c> (letters, digits, '-', '_'; a trailing dot is ignored).</summary>
     public static bool IsHostname(string? value)

@@ -39,6 +39,7 @@ public partial class UiTests
                     configure?.Invoke(group);
                     config.Sources.Add(group);
                     pages.Add($"/Sources/Edit?id={group.Id}");
+                    if (kind == SourceKind.UnifiCloud) pages.Add($"/Sources/Gateway?source={group.Id}&entry={group.Entries[0].Id}");
                     return group;
                 }
 
@@ -60,6 +61,8 @@ public partial class UiTests
                     configure?.Invoke(group);
                     config.Domains.Add(group);
                     pages.Add($"/Domains/Edit?id={group.Id}");
+                    pages.Add($"/Domains/Record?group={group.Id}");
+                    pages.Add($"/Domains/Record?group={group.Id}&entry={group.Entries[0].Id}");
                     return group;
                 }
 

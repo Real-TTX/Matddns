@@ -24,18 +24,13 @@
         <div class="mat-table-wrap">
             <table class="mat-table">
                 <caption class="mat-sr-only">Users</caption>
-                <thead><tr><th scope="col">Username</th><th scope="col"><span class="mat-sr-only">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">Username</th></tr></thead>
                 <tbody>
                 @foreach (var name in list.Items)
                 {
                     var isYou = string.Equals(name, User.Identity?.Name, StringComparison.OrdinalIgnoreCase);
                     <tr>
-                        <td data-label="Username"><div class="mat-table__name"><a href="/Users/Edit?name=@Uri.EscapeDataString(name)">@name</a>@if (isYou) { <span class="mat-tag">you</span> }</div></td>
-                        <td class="mat-table__cell-actions">
-                            <div class="mat-table__actions">
-                                <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" href="/Users/Edit?name=@Uri.EscapeDataString(name)" aria-label="Edit @name" data-tip="Edit"><icon name="edit" /></a>
-                            </div>
-                        </td>
+                        <td data-label="Username" class="mat-table__primary"><div class="mat-table__name"><a href="/Users/Edit?name=@Uri.EscapeDataString(name)">@name</a>@if (isYou) { <span class="mat-tag">you</span> }</div></td>
                     </tr>
                 }
                 </tbody>

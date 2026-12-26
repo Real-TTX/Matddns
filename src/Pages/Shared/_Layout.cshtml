@@ -1,12 +1,14 @@
 @using Microsoft.AspNetCore.Html
 @inject ConfigService Config
 @inject Toolkit Toolkit
+@inject SourceAttempts Attempts
+@inject HistoryService History
 @{
     // A page fills these in: Title, Crumbs (the breadcrumb below the name), Width ("narrow" or "wide"), Reconnect ("reload": show fresh data once the server is
     // back), AutoRefresh (milliseconds between reloads of a read-only page) and Refresh (a reload button in the header bar). A page that is
     // not for visitors without a sign-in is protected by the app's authorization policy, not here.
     var signedIn = User.Identity?.IsAuthenticated == true;
-    var (sourceProblems, ruleProblems) = signedIn ? Config.Read(Navigation.Problems) : (0, 0);
+    var (sourceProblems, ruleProblems) = signedIn ? Navigation.Problems(Config.Current, Attempts, History) : (0, 0);
     var menu = Navigation.For(signedIn, sourceProblems, ruleProblems);
     var active = ViewData["ActiveHref"] as string ?? Navigation.ActiveHref(menu, Context.Request.Path.Value ?? "/");
 
@@ -25,11 +27,11 @@
     var notice = TempData["Notice"] as string;
     var error = TempData["Error"] as string;
 
-    // The live feed is for signed-in people and only while it is on (System -> Log); a page without it falls back to AutoRefresh.
+    // The live feed is for signed-in people and only while it is on (Settings -> Log); a page without it falls back to AutoRefresh.
     var live = signedIn && ViewData["Live"] is string && Config.Read(c => c.Settings.LiveLogEnabled);
 }
 <!DOCTYPE html>
-<html lang="en" data-app="@Ui.App.Id" data-look="airy">
+<html lang="en" data-app="@Ui.App.Id" data-look="airy" data-density="compact" data-times="@(Tz.OfBrowser ? "browser" : null)">
 <partial name="_Head" model="@(title == name ? name : $"{title} · {name}")" />
 <body>
     <a class="mat-skip" href="#main">Skip to the content</a>
@@ -38,7 +40,7 @@
     <div class="mat-app">
         <aside class="mat-nav" id="mat-nav">
             <div class="mat-nav__brand">
-                <a href="/" aria-label="@name, start page">
+                <a href="/" aria-label="@name, dashboard">
                     @Ui.Logo()
                     <span>
                         <span class="mat-nav__name">@name</span>
@@ -79,7 +81,7 @@
                             <span class="mat-avatar" aria-hidden="true">@Ui.Initials(userName)</span>
                             <span class="mat-user__text">
                                 <span class="mat-user__name">@userName</span>
-                                <span class="mat-user__role">Administrator</span>
+                                <span class="mat-user__role">Admin</span>
                             </span>
                             @Ui.Icon("chevron-up", "mat-user__chev")
                         </button>
@@ -94,10 +96,7 @@
                         <svg class="mat-icon" data-theme-icon="dark" aria-hidden="true" focusable="false"><use href="#mat-i-moon"></use></svg>
                     </button>
                 </div>
-                <div class="mat-nav__version" title="@Matddns.Services.BuildInfo.Display">@name @(Matddns.Services.BuildInfo.IsRelease ? "v" + Matddns.Services.BuildInfo.Version : "local build")</div>
-                <div class="md-install" data-install hidden>
-                    <button type="button" class="mat-btn mat-btn--secondary mat-btn--block" data-install-btn>@Ui.Icon("download")<span>Install app</span></button>
-                </div>
+                <div class="mat-nav__version" title="@Matddns.Services.BuildInfo.Display">@name @(Matddns.Services.BuildInfo.IsRelease ? Matddns.Services.BuildInfo.Version : "local build")</div>
             </div>
         </aside>
 
@@ -133,7 +132,7 @@
                     <div class="mat-topbar__actions">
                         @if (ViewData["Refresh"] is true)
                         {
-                            <a class="mat-btn mat-btn--ghost mat-btn--icon" href="@Context.Request.Path@Context.Request.QueryString" data-tip="Refresh" aria-label="Refresh">@Ui.Icon("refresh")</a>
+                            <a class="mat-btn mat-btn--ghost mat-btn--icon" href="@Context.Request.Path@Context.Request.QueryString" data-tip="Reload" aria-label="Reload">@Ui.Icon("refresh")</a>
                         }
                         @await RenderSectionAsync("TopbarActions", required: false)
                     </div>
@@ -168,9 +167,10 @@
         <div class="mat-menu" id="user-menu" role="menu" aria-label="@userName" hidden>
             <div class="mat-menu__head">
                 <span class="mat-avatar" aria-hidden="true">@Ui.Initials(userName)</span>
-                <div><strong>@userName</strong><small>Administrator</small></div>
+                <div><strong>@userName</strong><small>Admin</small></div>
             </div>
-            <a class="mat-menu__item" role="menuitem" href="/Users/Edit?name=@Uri.EscapeDataString(userName)">@Ui.Icon("key")<span>Change password</span></a>
+            <a class="mat-menu__item" role="menuitem" href="/Users/Edit?name=@Uri.EscapeDataString(userName)">@Ui.Icon("user")<span>Account</span></a>
+            <button type="button" class="mat-menu__item" role="menuitem" data-install hidden>@Ui.Icon("download")<span>Install the app</span></button>
             <div class="mat-menu__sep" role="separator"></div>
             <form method="post" asp-page="/Logout">
                 <button type="submit" class="mat-menu__item" role="menuitem">@Ui.Icon("logout")<span>Sign out</span></button>

@@ -36,7 +36,10 @@ public sealed class FieldTagHelper : TagHelper
     /// <summary>The field spans both columns of a two-column form (FORM-07): descriptions, long values.</summary>
     public bool Full { get; set; }
 
-    /// <summary>The id of the control, for a field without <c>asp-for</c>: the label points to it (FORM-08).</summary>
+    /// <summary>
+    /// The id of the control, for a field without <c>asp-for</c>: the label points to it (FORM-08), and an error the page model adds under this name
+    /// (<c>ModelState.AddModelError</c>) is shown here. So the id of a field that can be refused is its name.
+    /// </summary>
     [HtmlAttributeName("for-id")]
     public string? ForId { get; set; }
 
@@ -53,7 +56,8 @@ public sealed class FieldTagHelper : TagHelper
         var child = await output.GetChildContentAsync();
 
         output.TagName = "div";
-        var invalid = For is not null && ViewContext.ViewData.ModelState.TryGetValue(For.Name, out var entry) && entry.Errors.Count > 0;
+        var error = InvalidTagHelper.ErrorOf(ViewContext, For?.Name ?? ForId);
+        var invalid = error is not null;
         var classes = new List<string> { "mat-field" };
         if (Full)
         {
@@ -98,7 +102,7 @@ public sealed class FieldTagHelper : TagHelper
         }
         else
         {
-            builder.AppendHtml("<span class=\"mat-error\" aria-live=\"polite\"></span>");
+            builder.AppendHtml($"<span class=\"mat-error\" aria-live=\"polite\">{WebUtility.HtmlEncode(error)}</span>");
         }
 
         output.Content.SetHtmlContent(builder);

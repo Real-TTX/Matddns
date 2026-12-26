@@ -2,71 +2,69 @@
 @model Matddns.Pages.Rules.DynamicModel
 @{
     var r = Model.RuleItem;
+    var f = Model.Form;
     var isNew = Model.IsNew;
-    var title = isNew ? "New dynamic rule" : "Dynamic rule";
+    var title = Model.View?.FullName ?? "New dynamic rule";
     ViewData["Title"] = title;
+    ViewData["ManagedBy"] = r?.ManagedBy;
     ViewData["Crumbs"] = Crumbs.Of(("Rules", "/Rules"), (title, null));
     ViewData["ActiveHref"] = "/Rules";
-    var src = isNew ? null : Model.PushSources.FirstOrDefault(s => s.Id == r!.DynamicSourceId);
+    ViewData["RunNow"] = true;
 }
 
-@if (isNew && (Model.PushSources.Count == 0 || Model.ZoneGroups.Count == 0))
+@if (Model.Missing is { } missing)
 {
-    <div class="mat-alert mat-alert--danger" role="alert">
-        <icon name="x-circle" />
-        <div class="mat-alert__body">A dynamic rule needs a <a href="/Sources/Edit">DynDNS Server source</a> and a <a href="/Domains/Edit">domain group</a> of Netcup, Cloudflare, Hetzner or GoDaddy.</div>
-    </div>
-    <div class="mat-actions"><a class="mat-btn mat-btn--secondary" href="/Rules"><icon name="back" /><span>Back</span></a></div>
+    <partial name="_FirstItem" model="missing" />
+    return;
 }
-else
-{
 
-<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" class="mat-form" novalidate>
+@if (Model.View is { } view) { <partial name="_RuleState" model="view" /> }
+
+<form method="post" asp-page-handler="@(isNew ? "Create" : "Save")" asp-route-id="@r?.Id" class="mat-form" novalidate>
     @if (!isNew) { <input type="hidden" name="Id" value="@r!.Id" /> }
     <partial name="_ValidationSummary" />
 
     <div class="mat-card">
         <div class="mat-card__body mat-stack">
             <div class="mat-form__grid">
-                <mat-field label="Receiver (DynDNS Server)" for-id="DynamicSourceId">
-                    <select id="DynamicSourceId" name="DynamicSourceId" class="mat-select">
+                <mat-field label="Source (DynDNS Server)" for-id="DynamicSourceId" required="true">
+                    <select id="DynamicSourceId" name="DynamicSourceId" class="mat-select" required data-msg-required="Please select a source.">
+                        @if (!isNew && Model.PushSources.All(s => s.Id != f.DynamicSourceId)) { <option value="">Select a source</option> }
                         @foreach (var s in Model.PushSources)
                         {
-                            <option value="@s.Id" selected="@(r?.DynamicSourceId == s.Id)">@s.Name</option>
+                            <option value="@s.Id" selected="@(f.DynamicSourceId == s.Id)">@s.Name</option>
                         }
                     </select>
                 </mat-field>
-                <mat-field label="Domain group" for-id="DomainGroupId">
-                    <select id="DomainGroupId" name="DomainGroupId" class="mat-select">
+                <mat-field label="Domain group" for-id="DomainGroupId" required="true">
+                    <select id="DomainGroupId" name="DomainGroupId" class="mat-select" required data-msg-required="Please select a domain group.">
+                        @if (!isNew && Model.ZoneGroups.All(d => d.Id != f.DomainGroupId)) { <option value="">Select a domain group</option> }
                         @foreach (var d in Model.ZoneGroups)
                         {
-                            <option value="@d.Id" selected="@(r?.DomainGroupId == d.Id)">@d.Name (@Labels.Domain(d.Kind))</option>
+                            <option value="@d.Id" selected="@(f.DomainGroupId == d.Id)">@d.Name (@Labels.Domain(d.Kind))</option>
                         }
                     </select>
                 </mat-field>
                 <mat-field label="Zone" for-id="DynamicZone" required="true">
-                    <input type="text" id="DynamicZone" name="DynamicZone" value="@(r?.DynamicZone ?? "")" class="mat-input mat-mono" required placeholder="example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the zone, for example example.com." />
+                    <input type="text" id="DynamicZone" name="DynamicZone" value="@f.DynamicZone" class="mat-input mat-mono" required placeholder="example.com" autocapitalize="none" spellcheck="false" data-msg-required="Please enter the zone, for example example.com." />
                 </mat-field>
-                <mat-field label="Namespace prefix" for-id="DynamicPrefix">
-                    <input type="text" id="DynamicPrefix" name="DynamicPrefix" value="@(r?.DynamicPrefix ?? "")" class="mat-input mat-mono" placeholder="dynamic" autocapitalize="none" spellcheck="false" />
+                <mat-field label="Prefix" for-id="DynamicPrefix" hint="Empty: every name in the zone">
+                    <input type="text" id="DynamicPrefix" name="DynamicPrefix" value="@f.DynamicPrefix" class="mat-input mat-mono" placeholder="dyn" autocapitalize="none" spellcheck="false" />
                 </mat-field>
-                @if (!isNew)
-                {
-                    <div class="mat-field mat-field--full">
-                        <label class="mat-check"><input type="checkbox" id="Enabled" name="Enabled" value="true" checked="@r!.Enabled" /><span class="mat-check__text">Enabled</span></label>
-                    </div>
-                }
+                <div class="mat-field mat-field--full">
+                    <label class="mat-check"><input type="checkbox" id="Enabled" name="Enabled" value="true" checked="@f.Enabled" /><span class="mat-check__text">Enabled</span></label>
+                </div>
             </div>
         </div>
     </div>
 
     <div class="mat-btn-row">
-        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>@(isNew ? "Create" : "Save")</span></button>
+        <button type="submit" class="mat-btn mat-btn--primary"><icon name="save" /><span>Save</span></button>
         <a class="mat-btn mat-btn--secondary" href="/Rules"><icon name="back" /><span>Back</span></a>
         @if (!isNew)
         {
             <span class="mat-btn-row__spacer"></span>
-            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" name="Id" value="@r!.Id" data-confirm="Delete this dynamic rule?" data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
+            <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Delete" formnovalidate data-confirm="Delete the rule for @title?" data-confirm-ok="Delete"><icon name="trash" /><span>Delete</span></button>
         }
     </div>
 </form>
@@ -78,13 +76,13 @@ else
         <div class="mat-card">
             <div class="mat-card__body">
                 <dl class="mat-kv">
-                    <dt>Allowed</dt><dd class="mat-mono">*.@r!.DynamicBaseFqdn</dd>
-                    <dt>The device sends</dt><dd class="mat-mono">&amp;hostname=&lt;name&gt;.@r.DynamicBaseFqdn</dd>
+                    <dt>Allowed</dt><dd class="mat-mono mat-text-break">*.@r!.DynamicBaseFqdn</dd>
+                    <dt>The device sends</dt><dd class="mat-mono mat-text-break">&amp;hostname=&lt;name&gt;.@r.DynamicBaseFqdn</dd>
                     @if (Model.ZoneGroups.FirstOrDefault(d => d.Id == r.DomainGroupId) is { } zg)
                     {
-                        <dt>New records</dt><dd>@(RecordWriter.AllowsCreate(zg) ? "are created" : "are not created: switch on \"Allow dynamic records\" in the domain group") <a href="/Domains/Edit?id=@zg.Id">@zg.Name</a></dd>
+                        <dt>New records</dt><dd>@(RecordWriter.AllowsCreate(zg) ? "are created in" : "are switched off for") <a href="/Domains/Edit?id=@zg.Id">@zg.Name</a></dd>
                     }
-                    @if (src != null)
+                    @if (Model.PushSources.FirstOrDefault(s => s.Id == r.DynamicSourceId) is { } src)
                     {
                         <dt>Token and update URL</dt><dd><a href="/Sources/Edit?id=@src.Id">@src.Name</a></dd>
                     }
@@ -94,16 +92,16 @@ else
     </section>
 
     <section class="mat-section">
-        <div class="mat-section__head"><h2>Recent changes</h2></div>
+        <div class="mat-section__head"><h2>History</h2></div>
         <div class="mat-table-wrap">
             <table class="mat-table">
-                <caption class="mat-sr-only">The latest records this receiver wrote</caption>
-                <thead><tr><th scope="col">Time (@Tz.Label())</th><th scope="col">Record</th><th scope="col">Value</th><th scope="col" class="mat-hide-sm">Before</th></tr></thead>
+                <caption class="mat-sr-only">The latest records this rule wrote</caption>
+                <thead><tr><th scope="col">Time</th><th scope="col">Record</th><th scope="col">Value</th><th scope="col" class="mat-hide-sm">Before</th></tr></thead>
                 <tbody>
                 @foreach (var h in Model.History)
                 {
                     <tr>
-                        <td data-label="Time" class="mat-mono mat-nowrap">@Tz.Format(h.Time)</td>
+                        <td data-label="Time" class="mat-mono mat-nowrap">@Tz.Time(h.Time, seconds: true)</td>
                         <td data-label="Record" class="mat-mono">@h.Record <span class="mat-tag">@h.Type</span></td>
                         <td data-label="Value" class="mat-mono">@h.Value</td>
                         <td data-label="Before" class="mat-hide-sm mat-mono mat-muted">@(h.Previous ?? "–")</td>
@@ -111,11 +109,10 @@ else
                 }
                 @if (Model.History.Count == 0)
                 {
-                    <tr><td colspan="4" class="mat-muted">No record written yet.</td></tr>
+                    <tr><td colspan="4" class="mat-muted">Not written yet.</td></tr>
                 }
                 </tbody>
             </table>
         </div>
     </section>
-}
 }

@@ -14,17 +14,28 @@ public class IndexModel : PageModel
     private static readonly string[] SortKeys = ["name", "provider", "records"];
 
     private readonly ConfigService _config;
-    public IndexModel(ConfigService config) => _config = config;
+    private readonly HistoryService _history;
+    public IndexModel(ConfigService config, HistoryService history)
+    {
+        _config = config;
+        _history = history;
+    }
 
     public ListView<DomainGroup> List { get; private set; } = default!;
-    public List<Rule> DynamicRules { get; private set; } = new();
+
+    /// <summary>The rules with their state: that of a record by the id of its entry, the dynamic ones as rows of their own.</summary>
+    public ILookup<string, RuleView> RuleOf { get; private set; } = default!;
+    public IReadOnlyList<RuleView> DynamicRules { get; private set; } = [];
+
     [TempData] public string? Notice { get; set; }
     [TempData] public string? Error { get; set; }
 
     public void OnGet()
     {
         var cfg = _config.Current;
-        DynamicRules = cfg.Rules.Where(r => r.Dynamic).ToList();
+        var rules = RuleView.All(cfg, _history);
+        RuleOf = rules.Where(v => !v.Rule.Dynamic).ToLookup(v => v.Rule.DomainEntryId);
+        DynamicRules = rules.Where(v => v.Rule.Dynamic).ToList();
         var all = cfg.Domains;
         var q = ListQuery.Text(Request, "q");
         var provider = Enum.TryParse<DomainKind>(ListQuery.Text(Request, "provider"), out var kindValue) ? kindValue.ToString() : null;
@@ -35,14 +46,14 @@ public class IndexModel : PageModel
         if (provider is not null) query = query.Where(g => g.Kind.ToString() == provider);
         if (q is not null)
         {
-            query = query.Where(g => g.Name.Contains(q, Ic) || Labels.Domain(g.Kind).Contains(q, Ic)
+            query = query.Where(g => g.Name.Contains(q, Ic) || Labels.Provider(g).Contains(q, Ic)
                 || g.Entries.Any(e => e.Hostname.Contains(q, Ic))
-                || DynamicRules.Any(r => r.DomainGroupId == g.Id && r.DynamicBaseFqdn.Contains(q, Ic)));
+                || DynamicRules.Any(v => v.Rule.DomainGroupId == g.Id && v.Name.Contains(q, Ic)));
         }
 
         query = sort switch
         {
-            "provider" => Order(query, g => Labels.Domain(g.Kind), descending),
+            "provider" => Order(query, Labels.Provider, descending),
             "records" => Order(query, g => g.Entries.Count, descending),
             _ => Order(query, g => g.Name.ToLowerInvariant(), descending),
         };

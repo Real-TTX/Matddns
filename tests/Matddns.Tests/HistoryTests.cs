@@ -7,11 +7,11 @@ namespace Matddns.Tests;
 /// <summary>An updater over a test environment whose HTTP calls go to <paramref name="http"/> (no background loop; the tests call <c>RunNowAsync</c>).</summary>
 internal static class TestUpdater
 {
-    public static UpdaterService Create(TestEnvironment env, HttpMessageHandler http, NotificationService? notifications = null)
+    public static UpdaterService Create(TestEnvironment env, HttpMessageHandler http, NotificationService? notifications = null, SourceAttempts? attempts = null)
     {
         var f = new StubHttpClientFactory(http);
         return new UpdaterService(env.Config, env.Log, new PublicIpClient(f), new DnsLookupClient(), new FritzboxClient(), new UnifiClient(),
-            new UnifiCloudClient(f), new MatddnsClient(f), Writer(f), new SourceResolver(), new ReachabilityChecker(), env.History, notifications ?? new NotificationService(env.Config, env.Log, f));
+            new UnifiCloudClient(f), new MatddnsClient(f), Writer(f), new SourceResolver(), new ReachabilityChecker(), env.History, notifications ?? new NotificationService(env.Config, env.Log, f), attempts ?? new SourceAttempts());
     }
 
     public static RecordWriter Writer(IHttpClientFactory f)

@@ -5,6 +5,9 @@ public static class DynDnsPresets
 {
     public sealed record Preset(string Key, string Label, string Url);
 
+    /// <summary>The provider an update URL belongs to, or null for a URL of one's own.</summary>
+    public static Preset? Of(string? url) => All.FirstOrDefault(p => p.Url.Equals(url?.Trim(), StringComparison.OrdinalIgnoreCase));
+
     public static IReadOnlyList<Preset> All { get; } =
     [
         new("allinkl", "All-Inkl", "https://dyndns.kasserver.com/?myip={ipv4}&myip6={ipv6}"),

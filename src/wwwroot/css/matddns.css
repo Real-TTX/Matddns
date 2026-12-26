@@ -1,23 +1,31 @@
 /* Matddns: the few styles only this app has (prefix md-). Everything else is MatUi (wwwroot/matui/matui.css); colours, sizes and spacing come from its tokens. */
 
-.md-install { margin-top: var(--mat-space-2); }
-
 /* iOS zooms into a field whose text is smaller than 16 px as soon as it gets focus, and stays zoomed. The toolkit's body text is 15 px, so on a touch screen the fields use 1 rem. */
 @media (pointer: coarse) {
   .mat-input, .mat-select, .mat-textarea { font-size: 1rem; }
 }
 
+/* What a finger has to hit is 44 px, also a small button (the toolkit's is 36 px there) and a link that stands alone as text. */
+@media (pointer: coarse) {
+  .mat-btn--sm { min-height: 44px; }
+  .mat-btn--icon.mat-btn--sm { width: 44px; }
+  .md-textlink { display: inline-flex; align-items: center; min-height: 44px; margin-block: -12px; } /* its room reaches into the padding around it */
+}
+
 /* A quick second tap on a control is a second tap, not a zoom (pinching still zooms). */
 a, button, input, select, textarea, label, summary, [role="button"] { touch-action: manipulation; }
 
-/* A select next to a button (the source picker of a rule) takes the room that is left; the toolkit sizes it to its longest option, which can be wider than a phone. */
-.mat-input-group > .mat-select { flex: 1 1 auto; min-width: 0; }
-
-/* Sources, Domains, Rules: a row and what belongs to it (records, the sources in failover order) in the same table. */
+/* Sources, Domains: a row and what belongs to it (the entries of a source, the records of a group) in the same table. */
 .mat-table tr.md-parent.has-children td { padding-bottom: var(--mat-space-1); }
 .mat-table tr.md-child td { border-top: 0; padding-top: var(--mat-space-1); padding-bottom: var(--mat-space-1); color: var(--mat-text-muted); }
 .mat-table tr.md-child.is-last td { padding-bottom: var(--mat-space-3); }
-.md-child__name { padding-left: var(--mat-space-5); }
+.md-child__name { display: block; padding-left: var(--mat-space-5); }
+.md-parent .mat-tag { white-space: nowrap; }
+/* in a table an address stays on one line, and a name is only broken when it is really long */
+@media (min-width: 721px) {
+  .md-child__name { min-width: 14rem; }
+  .md-child__address { white-space: nowrap; }
+}
 
 /* On a phone a row is a card: what belongs to it continues the card instead of starting a new one. */
 @media (max-width: 720px) {
@@ -25,34 +33,49 @@ a, button, input, select, textarea, label, summary, [role="button"] { touch-acti
   .mat-table tr.md-child.is-last { padding-bottom: var(--mat-space-3); }
   .mat-table tr.md-child td { padding: var(--mat-space-1) 0; }
   .md-child__name { padding-left: 0; }
-  /* one line per child: the source, its address and its state, without the labels of the columns (the parent card names them) */
+  /* one line per child: its name, its address and its state, without the labels of the columns (the parent card names them) */
   .mat-table > tbody > tr.md-child { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--mat-space-3); }
   .mat-table > tbody > tr.md-child > td { display: block; width: auto; min-width: 0; text-align: left; }
   .mat-table > tbody > tr.md-child > td::before { content: none; }
   .mat-table > tbody > tr.md-child > td:empty { display: none; }
-  .mat-table > tbody > tr.md-child > td:first-child { flex: 1 1 100%; }
+  .mat-table > tbody > tr.md-child > td:first-child, .mat-table > tbody > tr.md-child > td:has(> .md-child__name) { flex: 1 1 100%; }
 }
 
-/* The order of the sources of a rule: index, name, the target of a CNAME, and the buttons that move or remove it. */
+/* The state of a rule above its form: the pill, the address with its source, the last check and one button. */
+.md-state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--mat-space-2) var(--mat-space-4); }
+
+/* a button beside a long value keeps its width */
+.mat-input-group > .mat-btn { flex: none; }
+
+/* the heading of a group of checks starts where the checks do */
+.mat-fieldset > legend { padding: 0; }
+
+/* The order of the sources of a rule: number, name with its address, the target of a CNAME, and the buttons that move or remove it. */
+.md-failover { margin: 0; padding: 0; list-style: none; }
 .md-failover__row {
   display: grid;
-  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--mat-space-3);
-  padding: var(--mat-space-3) 0;
-  border-top: 1px solid var(--mat-border);
+  gap: var(--mat-space-1) var(--mat-space-3);
+  padding: var(--mat-space-2) 0;
+  border-bottom: 1px solid var(--mat-border);
 }
-.md-failover__row:first-child { border-top: 0; }
-.md-failover__row--cname { grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 1fr) auto; }
-.md-failover__index { text-align: center; color: var(--mat-text-muted); }
+.md-failover__index { text-align: center; color: var(--mat-text-muted); font-variant-numeric: tabular-nums; }
 .md-failover__name { min-width: 0; overflow-wrap: anywhere; }
-.md-failover__actions { display: flex; align-items: center; gap: var(--mat-space-1); }
+.md-failover__actions { grid-column: 3; grid-row: 1; display: flex; align-items: center; }
+.md-failover__target { grid-column: 2 / -1; grid-row: 2; }
+.md-failover__target > .mat-error:empty { display: none; }
+/* with the room for it the target stands between the name and the buttons */
+@media (min-width: 900px) {
+  .md-failover__row:has(> .md-failover__target:not([hidden])) { grid-template-columns: 1.5rem minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .md-failover__target:not([hidden]) { grid-column: 3; grid-row: 1; }
+  .md-failover__target:not([hidden]) + .md-failover__actions { grid-column: 4; }
+}
 
+/* The endpoints as cards on a phone: a path is too long to share a line with its label, so the text stands below it. */
 @media (max-width: 720px) {
-  /* the CNAME target moves under the name */
-  .md-failover__row--cname { grid-template-columns: 2rem minmax(0, 1fr) auto; }
-  .md-failover__row--cname > :nth-child(3) { grid-column: 2 / -1; grid-row: 2; }
-  .md-failover__row--cname > :nth-child(4) { grid-column: 3; grid-row: 1; }
+  .md-endpoints td { display: block; text-align: left; }
+  .md-endpoints td::before { display: none; }
 }
 
 /* A form that is only a button in the header bar (Update now): the button stands in the row of the other icons. */
@@ -73,26 +96,32 @@ a, button, input, select, textarea, label, summary, [role="button"] { touch-acti
   .md-live::before, .mat-table tr.md-row-new > td { animation: none; }
 }
 
-/* Dashboard: the records that fail, listed in the alert at the top. */
-.md-problems { margin: var(--mat-space-2) 0 0; padding-left: 1.1rem; display: grid; gap: var(--mat-space-1); }
-
-/* Dashboard: the public addresses, large enough to read across the room, with their copy button. */
-.md-addresses dd { display: flex; align-items: center; gap: var(--mat-space-2); }
+/* A value with its copy button (the set-up of a router). Dashboard: the public addresses, large enough to read across the room. */
+.md-addresses dd, .md-copy { display: flex; align-items: center; gap: var(--mat-space-2); }
 .md-address { font-size: var(--mat-fs-xl, 1.25rem); font-weight: 600; overflow-wrap: anywhere; }
-.md-dashboard { align-items: start; }
-.md-dashboard .mat-timeline { margin: 0; }
 
 /* System, Region block: the countries as tags under their field. */
 .md-countries { display: flex; flex-wrap: wrap; gap: var(--mat-space-1); }
 .md-change-detail { display: block; }
 
 /* the public addresses: the name of each in a narrow column, the address and its copy button on one line */
-.md-addresses { grid-template-columns: max-content minmax(0, 1fr); }
-.md-addresses dd { flex-wrap: nowrap; }
+.md-addresses { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: var(--mat-space-3) var(--mat-space-4); }
+.md-addresses dd { flex-wrap: nowrap; margin: 0; }
 .md-address { min-width: 0; }
 
-/* Dashboard lists: a hostname is read in full (it wraps instead of ending in "..."); on a phone the state and the time stand above each other. */
-.md-list .mat-item__title, .md-list .mat-item__text { white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 600px) {
-  .md-list .mat-item__end { flex-direction: column; align-items: flex-end; gap: var(--mat-space-1); }
+/* Dashboard lists: the card is their frame (without this the list paints over its round corners and doubles the line under its title). */
+.md-list { border-block: 0; background: transparent; }
+
+/* The foot of the records: how many more there are, and how many have no rule. */
+.md-foot { display: flex; flex-wrap: wrap; gap: var(--mat-space-6) var(--mat-space-4); }
+
+/* The name of a record in a list: in one piece as long as the table has the room, broken only where it would not fit at all (the card on a phone). */
+.md-host { min-width: 0; overflow-wrap: break-word; }
+
+/* A log message is running text, also as the title of the card on a phone, and can be one long word (an address, an answer of a provider). */
+.md-log-message { font-weight: 400; overflow-wrap: anywhere; }
+/* Who wrote it stays on one line where there is the room, a very long name is cut (its title has it all); the message takes the rest. */
+@media (min-width: 1024px) {
+  .md-log-sender { max-width: clamp(11rem, 18vw, 24rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mat-table .md-log-sender a:not(.mat-btn):not(.mat-table__sort):only-child { display: inline; } /* a touch target of its own (inline-block) would hide the ellipsis */
 }
